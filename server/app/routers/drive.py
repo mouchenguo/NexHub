@@ -1,6 +1,7 @@
 """个人网盘：API（客户端）+ 网页端（登录、文件管理、分享）。"""
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -14,6 +15,7 @@ from .. import db
 from ..common import (
     client_ip,
     drive_used,
+    global_oss_used,
     human_size,
     normalize_rel_path,
     quota_bytes,
@@ -31,12 +33,15 @@ from ..drive_service import (
     share_drive_files,
 )
 from ..oss_service import oss_service
+from ..rate_limit import enforce_rate_limit
 from ..registration import status_error
 from ..schemas import DriveShareIn
 from ..security import verify_password
 from ..templating import render
 
 router = APIRouter(tags=["drive"])
+_DRIVE_UPLOAD_LOCK = asyncio.Lock()
+MAX_WEB_FILES = 50
 
 
 def _redirect(url: str, message: str = "", message_type: str = "success") -> RedirectResponse:
@@ -67,6 +72,22 @@ def _store_upload(owner_id: int, relative_path: str, temp_name: str) -> tuple[st
     return key, size
 
 
+def _upload_allowance(owner_id: int, relative_path: str) -> int:
+    """Available bytes after accounting for overwrite and both quota scopes."""
+    existing = db.query_one(
+        "SELECT size FROM drive_files WHERE owner_id = ? AND rel_path = ?",
+        (int(owner_id), relative_path),
+    )
+    replaced = int(existing["size"] or 0) if existing else 0
+    user_remaining = max(
+        0, quota_bytes() - max(0, user_oss_used(int(owner_id)) - replaced)
+    )
+    global_remaining = max(
+        0, quota_bytes() - max(0, global_oss_used(active_only=True) - replaced)
+    )
+    return max(0, min(settings.max_oss_bytes, user_remaining, global_remaining))
+
+
 # --------------------------------------------------------------------- 客户端 API
 @router.get("/api/drive")
 def api_list(user: dict = Depends(get_current_user)):
@@ -89,35 +110,50 @@ async def api_upload(
         relative = normalize_rel_path(relative_path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if user_oss_used(int(user["id"])) >= quota_bytes():
-        raise HTTPException(status_code=507, detail="网盘容量已满，请先删除文件")
+    async with _DRIVE_UPLOAD_LOCK:
+        allowance = _upload_allowance(int(user["id"]), relative)
+        content_length = request.headers.get("content-length", "").strip()
+        if content_length:
+            try:
+                if int(content_length) > allowance:
+                    raise HTTPException(
+                        status_code=507, detail="文件超过当前网盘可用配额"
+                    )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail="Content-Length 不合法"
+                ) from exc
 
-    settings.upload_temp_dir.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(dir=settings.upload_temp_dir, prefix="nexhub-drive-")
-    total = 0
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            async for chunk in request.stream():
-                total += len(chunk)
-                if total > settings.max_oss_bytes:
-                    raise HTTPException(status_code=413, detail="单个文件超过 5GB 限制")
-                handle.write(chunk)
-        _, size = await run_in_threadpool(
-            _store_upload, int(user["id"]), relative, temp_name
+        settings.upload_temp_dir.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            dir=settings.upload_temp_dir, prefix="nexhub-drive-"
         )
-        db.log_event(
-            "info",
-            "oss",
-            f"上传网盘：{relative}（{size} bytes）",
-            user_id=user["id"],
-            ip=client_ip(request),
-        )
-        return {"ok": True, "path": relative, "size": size}
-    finally:
+        total = 0
         try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+            with os.fdopen(fd, "wb") as handle:
+                async for chunk in request.stream():
+                    total += len(chunk)
+                    if total > allowance:
+                        raise HTTPException(
+                            status_code=507, detail="文件超过当前网盘可用配额"
+                        )
+                    handle.write(chunk)
+            _, size = await run_in_threadpool(
+                _store_upload, int(user["id"]), relative, temp_name
+            )
+            db.log_event(
+                "info",
+                "oss",
+                f"上传网盘：{relative}（{size} bytes）",
+                user_id=user["id"],
+                ip=client_ip(request),
+            )
+            return {"ok": True, "path": relative, "size": size}
+        finally:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
 
 
 @router.get("/api/drive/files/{file_id}/download")
@@ -184,6 +220,13 @@ def drive_login(
     username: str = Form(...),
     password: str = Form(...),
 ):
+    ip = client_ip(request)
+    enforce_rate_limit(
+        f"drive-login:{ip}",
+        limit=10,
+        window_seconds=300,
+        message="登录尝试过于频繁",
+    )
     identifier = (username or "").strip()
     user = db.query_one("SELECT * FROM users WHERE username = ?", (identifier,))
     if not user:
@@ -194,7 +237,7 @@ def drive_login(
     if not user or not verify_password(
         password, user["password_hash"], user["password_salt"]
     ):
-        db.log_event("warning", "auth", f"网页网盘登录失败：{identifier}", ip=client_ip(request))
+        db.log_event("warning", "auth", f"网页网盘登录失败：{identifier}", ip=ip)
         return render(
             request,
             "drive/login.html",
@@ -217,15 +260,15 @@ def drive_login(
             status_code=403,
         )
     db.execute("UPDATE users SET last_login = ? WHERE id = ?", (db.utcnow(), user["id"]))
-    db.log_event("info", "auth", "网页网盘登录", user_id=user["id"], ip=client_ip(request))
+    db.log_event("info", "auth", "网页网盘登录", user_id=user["id"], ip=ip)
     response = RedirectResponse("/drive", status_code=303)
     response.set_cookie(
         ADMIN_COOKIE,
         issue_token(user),
         max_age=settings.token_ttl_hours * 3600,
         httponly=True,
-        samesite="lax",
-        secure=settings.cookie_secure,
+        samesite="strict",
+        secure=settings.cookie_secure or request.url.scheme == "https",
         path="/",
     )
     return response
@@ -265,34 +308,48 @@ async def drive_upload_page(
     uid = int(user["id"])
     if not files:
         return _redirect("/drive", "请选择要上传的文件", "error")
+    if len(files) > MAX_WEB_FILES:
+        for upload in files:
+            await upload.close()
+        return _redirect("/drive", f"单次最多上传 {MAX_WEB_FILES} 个文件", "error")
+
     os.makedirs(settings.upload_temp_dir, exist_ok=True)
     stored = 0
-    for upload in files:
-        raw_name = Path(upload.filename or "file.bin").name
-        folder = (target_path or "").strip().strip("/")
-        relative = normalize_rel_path(f"{folder}/{raw_name}" if folder else raw_name)
-        fd, temp_name = tempfile.mkstemp(
-            dir=settings.upload_temp_dir, prefix="nexhub-drive-web-"
-        )
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                while True:
-                    chunk = await upload.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-            await run_in_threadpool(_store_upload, uid, relative, temp_name)
-            stored += 1
-        except Exception as exc:  # noqa: BLE001
-            db.log_event(
-                "error", "oss", f"网页上传网盘失败：{raw_name}（{exc}）", user_id=uid
+    async with _DRIVE_UPLOAD_LOCK:
+        for upload in files:
+            raw_name = Path(upload.filename or "file.bin").name
+            folder = (target_path or "").strip().strip("/")
+            relative = normalize_rel_path(f"{folder}/{raw_name}" if folder else raw_name)
+            allowance = _upload_allowance(uid, relative)
+            fd, temp_name = tempfile.mkstemp(
+                dir=settings.upload_temp_dir, prefix="nexhub-drive-web-"
             )
-        finally:
             try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-            await upload.close()
+                total = 0
+                with os.fdopen(fd, "wb") as handle:
+                    while True:
+                        chunk = await upload.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > allowance:
+                            raise ValueError("文件超过当前网盘可用配额")
+                        handle.write(chunk)
+                await run_in_threadpool(_store_upload, uid, relative, temp_name)
+                stored += 1
+            except Exception as exc:  # noqa: BLE001
+                db.log_event(
+                    "error",
+                    "oss",
+                    f"网页上传网盘失败：{raw_name}（{exc}）",
+                    user_id=uid,
+                )
+            finally:
+                try:
+                    os.unlink(temp_name)
+                except OSError:
+                    pass
+                await upload.close()
     if not stored:
         return _redirect("/drive", "上传失败，请稍后重试", "error")
     return _redirect("/drive", f"已上传 {stored} 个文件到网盘")

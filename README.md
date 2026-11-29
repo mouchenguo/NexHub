@@ -7,18 +7,18 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 **Fluent Design · 默认深色主题 · FluentWindow 可折叠侧边栏 · 圆角卡片 · 深浅主题一键切换 · OSS 密钥只存在 ECS 后端**
 
 [![GitHub Release](https://img.shields.io/github/v/release/mouchenguo/NexHub?include_prereleases&label=release)](https://github.com/mouchenguo/NexHub/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](https://github.com/mouchenguo/NexHub/releases/tag/v0.1.7-beta)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](https://github.com/mouchenguo/NexHub/releases/tag/v0.1.8)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)](https://www.python.org/)
 
 ## 下载
 
 | 文件 | 说明 |
 | --- | --- |
-| [`NexHub-Setup-0.1.7-beta.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.7-beta/NexHub-Setup-0.1.7-beta.exe) | Windows 10 / 11 x64 安装包（推荐） |
-| [`NexHub-v0.1.7-beta-win64.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.7-beta/NexHub-v0.1.7-beta-win64.zip) | onedir 便携版 |
-| [`NexHub-v0.1.7-beta.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.7-beta/NexHub-v0.1.7-beta.exe) | 旧客户端单文件回退（优化后 onefile） |
-| [`NexHub-Server-Deploy.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.7-beta/NexHub-Server-Deploy.zip) | 服务端一键部署包（含安装脚本） |
-| [`NexHub-Server-Bundle.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.7-beta/NexHub-Server-Bundle.zip) | 仅服务端程序包，适合手动升级 |
+| [`NexHub-Setup-0.1.8.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-Setup-0.1.8.exe) | Windows 10 / 11 x64 安装包（推荐） |
+| [`NexHub-v0.1.8-win64.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-v0.1.8-win64.zip) | onedir 便携版 |
+| [`NexHub-v0.1.8.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-v0.1.8.exe) | 旧客户端单文件回退（优化后 onefile） |
+| [`NexHub-Server-Deploy.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-Server-Deploy.zip) | 服务端一键部署包（含安装脚本） |
+| [`NexHub-Server-Bundle.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-Server-Bundle.zip) | 仅服务端程序包，适合手动升级 |
 
 > GitHub Release 同时保留安装包、onedir 便携版和旧客户端单文件回退资产；旧客户端通过 `latest.json` 继续获得优化后的单文件 exe。
 
@@ -33,7 +33,7 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 | 客户端下载 | `http://47.108.130.177:8000/nexhub/downloads` | 只展示客户端、服务端部署包和校验信息 |
 | 插件广场介绍 | `http://47.108.130.177:8001/nexhub` | 独立插件系统的介绍页 |
 | 插件广场 | `http://47.108.130.177:8001/nexhub/plugin` | 浏览、下载、上传插件 |
-| 插件审核 | `http://47.108.130.177:8001/nexhub/plugin/review` | 站内登录页 + 会话 Cookie；密码文件为服务端 `/opt/nexhub/plugin-market/review_password.txt` |
+| 插件审核 | `http://127.0.0.1:8001/nexhub/plugin/review`（SSH 隧道） | 默认只允许服务器本机访问；密码文件为 `/opt/nexhub/plugin-market/review_password.txt` |
 | 管理后台 | `http://47.108.130.177:8000/admin` | 主站右上角和页脚只保留小入口 |
 
 旧的 `/downloads/latest.json` 仍保留兼容路由，已经安装的客户端检查更新不会失效；新的下载页使用 `/nexhub/downloads`。
@@ -59,7 +59,7 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 | --- | --- |
 | ![](docs/screenshots/client_download_dialog.png) | ![](docs/screenshots/client_settings_dark.png) |
 
-| 客户端 · 注册（服务端自动审核） |
+| 客户端 · 注册（默认人工审核） |
 | --- |
 | ![](docs/screenshots/client_register.png) |
 
@@ -81,11 +81,11 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 
 ### Windows 客户端（PyQt6 + PyQt-Fluent-Widgets）
 
-- **账号系统**：主界面左下角显示「请登录」，点击后打开居中的内嵌登录面板；支持登录 / 注册切换、用户名或昵称登录（UTF-8 + Unicode NFC 统一处理）、记住我（DPAPI 加密凭证）、自动登录、修改昵称、修改密码、退出登录；注册默认由服务端自动审核通过，也可切换为人工审核；服务器地址在设置页配置，**不硬编码 ECS IP**。
+- **账号系统**：主界面左下角显示「请登录」，点击后打开居中的内嵌登录面板；支持登录 / 注册切换、用户名或昵称登录（UTF-8 + Unicode NFC 统一处理）、记住我（DPAPI 加密凭证）、自动登录、修改昵称、修改密码、退出登录；注册默认进入人工审核，也可由管理员切换为自动审核；服务器地址在设置页配置，**不硬编码 ECS IP**。
 - **单实例运行**：重复启动不会创建新窗口，而是通过本地 IPC 唤起已有实例（包括已关闭窗口并隐藏到托盘的情况）。
 - **窗口行为**：最小化保留在任务栏；点击关闭按钮才隐藏到托盘；托盘菜单仅保留「显示 NexHub / 退出 NexHub」。设置 → 启动可开启开机自启，自启时只驻留托盘。
 - **安装布局**：正式安装包使用 Inno Setup 安装到 `C:\Program Files\NexHub`，程序采用 onedir 拆分文件；配置、日志、插件和演示数据保留在 `%APPDATA%\NexHub`，避免向 Program Files 写入用户数据。
-- **检查更新与下载页**：设置 → 关于与本地数据 → 检查更新，读取 `服务器地址/downloads/latest.json`；启动后登录状态会自动检查一次。新版本优先下载 Inno Setup 安装包并安装到 `Program Files`，旧版客户端仍使用 `download_url` 指向的单文件 exe 过渡。当前已发布版本 `v0.1.5-beta`。
+- **检查更新与下载页**：设置 → 关于与本地数据 → 检查更新，读取并验证 `服务器地址/downloads/latest.json` 的 Ed25519 签名；启动后登录状态会自动检查一次。新版本优先下载 Inno Setup 安装包并安装到 `Program Files`，旧版客户端仍使用 `download_url` 指向的单文件 exe 过渡。当前版本 `v0.1.8`。
 - **主页**：工作空间唯一固定入口，汇总账号/连接状态与侧栏项数；「功能导航」列出全部内置功能与已安装插件，标出「已显示 / 已隐藏 / 插件未加载」并支持一键恢复选项卡；底部提供「添加选项卡」「打开插件广场」，管理员额外可打开网页后台。
 - **仪表盘（管理员专属）**：全站用量（OSS 已用/配额/占比、活跃共享、累计下载、注册与待审核用户）、最近 30 条服务端系统日志、网页后台入口。普通用户看不到该页，接口调用返回 `403`。
 - **一键共享**：
@@ -293,7 +293,7 @@ python main.py
 # 或者双击 run_client.bat
 ```
 
-客户端启动后默认进入预览模式。先在「设置 → ECS 服务器」填写服务器 IP/域名与端口（如 `127.0.0.1`、`8000`），在下方选择 HTTP 或 HTTPS；也可以直接在登录面板中配置，登录后会自动同步回设置。再点击左下角「请登录」打开居中的登录/注册面板；注册默认自动审核通过，管理员也可在后台切换为人工审核；勾选「记住我」后，下次启动会用本机 DPAPI 加密保存的凭证自动登录。
+客户端启动后默认进入预览模式。先在「设置 → ECS 服务器」填写服务器 IP/域名与端口（如 `127.0.0.1`、`8000`），在下方选择 HTTP 或 HTTPS；也可以直接在登录面板中配置，登录后会自动同步回设置。再点击左下角「请登录」打开居中的登录/注册面板；新注册账号默认进入人工审核，管理员也可在后台切换为自动审核；勾选「记住我」后，下次启动会用本机 DPAPI 加密保存的凭证自动登录。
 
 开发调试可强制进入演示模式：
 
@@ -416,7 +416,7 @@ cd D:\Code\Project\NexHub\client
 | `NEXHUB_WEB_BASE` | 分享链接使用的公网域名 |
 | `NEXHUB_TOKEN_TTL_HOURS` | 登录 token 有效期 |
 | `NEXHUB_COOKIE_SECURE` | HTTPS 环境建议设为 `true` |
-| `NEXHUB_REGISTRATION_AUTO_APPROVE` | `1`：注册自动审核通过；`0`：进入后台待审核（默认 `1`） |
+| `NEXHUB_REGISTRATION_AUTO_APPROVE` | `1`：注册自动审核通过；`0`：进入后台待审核（默认 `0`） |
 | `NEXHUB_UPDATE_MIRROR` | 服务端更新镜像目录，默认 `http://47.108.130.177:8000/nexhub/downloads`；失败自动回退 GitHub Releases |
 | `NEXHUB_UPDATE_PIP` | `1`（默认）：`requirements.txt` 有变化时自动 `pip install`；`0`：只替换文件 |
 | `NEXHUB_RESTART_CMD` | 自定义重启命令（如 `supervisorctl restart nexhub`），设置后一键重启直接调用它 |

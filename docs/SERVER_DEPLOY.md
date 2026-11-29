@@ -229,7 +229,7 @@ openssl rand -hex 32
 - `NEXHUB_WEB_BASE` 用于生成 `/s/<token>` 分享链接。生产环境建议固定填写 HTTPS 域名。
 - `NEXHUB_DATA_DIR` 一旦使用后不要随意修改，否则会出现“数据还在、但服务读不到”的情况。
 - `NEXHUB_ADMIN_PASSWORD` 和 `NEXHUB_DEMO_PASSWORD` 只在数据库第一次初始化时生效；已有数据库不会因为改 `.env` 自动改密码。
-- `NEXHUB_REGISTRATION_AUTO_APPROVE` 默认 `1`，新账号注册后自动审核通过；设为 `0` 后新账号进入待审核状态。首次启动后也可在管理后台「系统设置」中随时切换，无需重启。
+- `NEXHUB_REGISTRATION_AUTO_APPROVE` 默认 `0`，新账号注册后进入待审核状态；设为 `1` 后可启用自动审核。首次启动后也可在管理后台「系统设置」中随时切换，无需重启。
 - `NEXHUB_UPDATE_FEED` 默认读取 GitHub Releases API，管理后台「系统设置 → 服务端检查更新」会用它比较版本。无法访问 GitHub 时，可改成镜像地址或兼容 `latest.json` 的更新源。检查只做版本提示，不会自动升级服务端。
 - `NEXHUB_WEB_BASE`、OSS 配额和 nps 配置在第一次初始化时也会写入数据库；之后应优先在管理后台的 `/admin/settings`、`/admin/oss` 或 `/admin/nps` 修改。
 - 如果在管理后台执行过「轮换密钥」，数据库中的 `jwt_secret` 会优先于 `.env` 的 `NEXHUB_SECRET_KEY`。
@@ -589,7 +589,7 @@ NPC 保存的是 `C:\Program Files\npc\conf\npc.conf` 中 `[common]` 的 `server
 协议：HTTPS
 ```
 
-不要填写内部端口 `8000`，除非你明确在用本机/内网直连。保存后点击左下角「请登录」，在居中的内嵌面板中登录或注册；登录面板也可以直接配置 IP、端口和 HTTP/HTTPS。默认自动审核通过，关闭自动审核后需管理员在 `/admin/users` 中通过注册申请。
+不要填写内部端口 `8000`，除非你明确在用本机/内网直连。保存后点击左下角「请登录」，在居中的内嵌面板中登录或注册；登录面板也可以直接配置 IP、端口和 HTTP/HTTPS。默认需要管理员在 `/admin/users` 中通过注册申请。
 
 登录后打开「设置 → NPC 与内网穿透」，点击「一键自动配置 NPC」：客户端会请求 ECS 创建/复用当前设备的 NPS 客户端和 TCP 隧道，自动安装 NPC、写入本机 `npc.conf`、重启 NPC 服务，并在界面显示分配到的公网 RDP 地址。首次操作需要 Windows 管理员授权。
 

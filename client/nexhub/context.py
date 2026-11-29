@@ -208,6 +208,16 @@ class AppContext(QObject):
         self.profile_changed.emit(user)
         return result
 
+    def change_password(self, old_password: str, new_password: str) -> dict:
+        """Change the password and adopt the replacement session token."""
+        if not self.online:
+            raise ValueError("离线体验模式不支持修改密码")
+        result = self.api.change_password(old_password, new_password)
+        token = str(result.get("token", "")) if isinstance(result, dict) else ""
+        if token:
+            self.config.token = token
+        return result
+
     def _start_session(
         self, result: dict, username: str, password: str, remember: bool
     ) -> dict:

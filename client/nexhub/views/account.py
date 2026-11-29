@@ -174,15 +174,15 @@ class ChangePasswordDialog(QDialog):
         if not old or not new:
             self._error("请填写当前密码与新密码")
             return
-        if len(new) < 6:
-            self._error("新密码至少需要 6 位")
+        if len(new) < 10:
+            self._error("新密码至少需要 10 位")
             return
         if new != confirm:
             self._error("两次输入的新密码不一致")
             return
         self.submit.setEnabled(False)
         self.submit.setText("正在保存...")
-        self._worker = FunctionWorker(self.ctx.api.change_password, old, new, parent=self)
+        self._worker = FunctionWorker(self.ctx.change_password, old, new, parent=self)
         self._worker.succeeded.connect(self._on_success)
         self._worker.failed.connect(self._on_failed)
         self._worker.start()

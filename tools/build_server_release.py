@@ -6,6 +6,8 @@ import json
 import zipfile
 from pathlib import Path
 
+from release_signing import DEFAULT_KEY, sign_latest
+
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "server"
 RELEASE = ROOT / "release"
@@ -49,6 +51,11 @@ def main() -> int:
     latest = json.loads(latest_path.read_text(encoding="utf-8"))
     latest["server_sha256"] = sha256(DEPLOY)
     latest_path.write_text(json.dumps(latest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if not DEFAULT_KEY.is_file():
+        raise SystemExit(
+            f"缺少发布签名私钥：{DEFAULT_KEY}。请配置后再构建发布包。"
+        )
+    sign_latest(latest_path, DEFAULT_KEY)
     print("bundle", BUNDLE.stat().st_size, sha256(BUNDLE))
     print("deploy", DEPLOY.stat().st_size, sha256(DEPLOY))
     print("latest server_sha256", latest["server_sha256"])

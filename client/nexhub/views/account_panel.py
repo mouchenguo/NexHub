@@ -373,8 +373,8 @@ class AccountPanel(QWidget):
         if len(display_name) > 32:
             self.register_status.setText("显示名称不能超过 32 个字符")
             return
-        if len(password) < 6:
-            self.register_status.setText("密码至少需要 6 位")
+        if len(password) < 10:
+            self.register_status.setText("密码至少需要 10 位")
             return
         if password != confirm:
             self.register_status.setText("两次输入的密码不一致")

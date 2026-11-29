@@ -8,7 +8,7 @@ from .update_service import version_key
 
 # 协议版本只在 API 发生不兼容变化时递增。
 API_VERSION = 1
-MIN_CLIENT_VERSION = "0.1.0-beta"
+MIN_CLIENT_VERSION = "0.1.8"
 
 # 客户端通过 /api/health 读取能力列表，避免仅凭版本号猜测功能。
 FEATURES = (

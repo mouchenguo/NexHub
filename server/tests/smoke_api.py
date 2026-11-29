@@ -26,6 +26,7 @@ os.environ["NEXHUB_DB_PATH"] = str(DATA_DIR / "test.db")
 os.environ["NEXHUB_WEB_BASE"] = ""
 os.environ["NEXHUB_ADMIN_PASSWORD"] = "Admin@12345"
 os.environ["NEXHUB_DEMO_PASSWORD"] = "demo1234"
+os.environ["NEXHUB_REGISTRATION_AUTO_APPROVE"] = "1"
 sys.path.insert(0, str(SERVER_ROOT))
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -86,13 +87,13 @@ def main() -> int:
         versioned_login = client.post(
             "/api/auth/login",
             json={"username": "demo", "password": "demo1234"},
-            headers={"X-NexHub-Client-Version": "0.1.2-beta"},
+            headers={"X-NexHub-Client-Version": "0.1.8"},
         )
         check(versioned_login.status_code == 200, "当前版本客户端可正常登录")
 
         register = client.post(
             "/api/auth/register",
-            json={"username": "tester", "password": "test1234", "display_name": "测试用户"},
+            json={"username": "tester", "password": "test123456", "display_name": "测试用户"},
         )
         check(
             register.status_code == 200
@@ -112,7 +113,7 @@ def main() -> int:
             "支持使用昵称登录",
         )
         tester_nickname_login = client.post(
-            "/api/auth/login", json={"username": "测试用户", "password": "test1234"}
+            "/api/auth/login", json={"username": "测试用户", "password": "test123456"}
         )
         check(
             tester_nickname_login.status_code == 200
@@ -124,7 +125,7 @@ def main() -> int:
             "/api/auth/register",
             json={
                 "username": "unicode_user",
-                "password": "unicode123",
+                "password": "unicode1234",
                 "display_name": unicode_nickname,
             },
         )
@@ -132,7 +133,7 @@ def main() -> int:
             "/api/auth/login",
             json={
                 "username": unicodedata.normalize("NFD", unicode_nickname),
-                "password": "unicode123",
+                "password": "unicode1234",
             },
         )
         check(
@@ -145,12 +146,12 @@ def main() -> int:
             "/api/auth/register",
             json={
                 "username": "tester_dup",
-                "password": "test1234",
+                "password": "test123456",
                 "display_name": "测试用户",
             },
         )
         ambiguous = client.post(
-            "/api/auth/login", json={"username": "测试用户", "password": "test1234"}
+            "/api/auth/login", json={"username": "测试用户", "password": "test123456"}
         )
         check(
             duplicate.status_code == 200 and ambiguous.status_code == 409,
@@ -160,7 +161,7 @@ def main() -> int:
         db.set_setting("registration_auto_approve", "0")
         pending_register = client.post(
             "/api/auth/register",
-            json={"username": "pending_user", "password": "pending123", "display_name": "待审用户"},
+            json={"username": "pending_user", "password": "pending1234", "display_name": "待审用户"},
         )
         pending_payload = pending_register.json()
         check(
@@ -172,13 +173,13 @@ def main() -> int:
         )
         pending_id = pending_payload["user"]["id"]
         pending_login = client.post(
-            "/api/auth/login", json={"username": "pending_user", "password": "pending123"}
+            "/api/auth/login", json={"username": "pending_user", "password": "pending1234"}
         )
         check(pending_login.status_code == 403, "待审核账号禁止登录")
 
         rejected_register = client.post(
             "/api/auth/register",
-            json={"username": "rejected_user", "password": "rejected123", "display_name": "拒绝用户"},
+            json={"username": "rejected_user", "password": "rejected1234", "display_name": "拒绝用户"},
         )
         rejected_id = rejected_register.json()["user"]["id"]
         db.set_setting("registration_auto_approve", "1")
@@ -266,7 +267,7 @@ def main() -> int:
             "local_url": "",
             "files": [
                 {"path": "docs/hello.txt", "size": 11},
-                {"path": "data.csv", "size": 9},
+                {"path": "data.csv", "size": 8},
             ],
         }
         created = client.post("/api/shares", json=payload, headers=demo_headers)
@@ -634,7 +635,10 @@ def main() -> int:
         mirror_response = Mock()
         mirror_response.raise_for_status.return_value = None
         mirror_response.json.return_value = mirror_payload
-        with patch("app.update_service.requests.get", return_value=mirror_response):
+        with (
+            patch("app.update_service.requests.get", return_value=mirror_response),
+            patch("app.update_service.verify_signed_payload", return_value=True),
+        ):
             mirror_info = update_service.check_for_server_update(
                 "0.1.0-beta",
                 "https://example.test/releases",
@@ -671,7 +675,10 @@ def main() -> int:
                 ]
             return response
 
-        with patch("app.update_service.requests.get", side_effect=fake_feed_get):
+        with (
+            patch("app.update_service.requests.get", side_effect=fake_feed_get),
+            patch("app.update_service.verify_signed_payload", return_value=True),
+        ):
             mixed_info = update_service.check_for_server_update(
                 "0.1.0-beta",
                 "https://example.test/releases",
@@ -824,7 +831,7 @@ def main() -> int:
         )
         check(approve.status_code == 303, "管理员通过注册审核")
         approved_login = client.post(
-            "/api/auth/login", json={"username": "pending_user", "password": "pending123"}
+            "/api/auth/login", json={"username": "pending_user", "password": "pending1234"}
         )
         check(approved_login.status_code == 200, "审核通过后允许登录")
         reject = client.post(
@@ -834,16 +841,16 @@ def main() -> int:
         )
         check(reject.status_code == 303, "管理员拒绝注册审核")
         rejected_login = client.post(
-            "/api/auth/login", json={"username": "rejected_user", "password": "rejected123"}
+            "/api/auth/login", json={"username": "rejected_user", "password": "rejected1234"}
         )
         check(rejected_login.status_code == 403, "拒绝后禁止登录")
         # ------------------------------------------------------------ 个人网盘
         client.post(
             "/api/auth/register",
-            json={"username": "drive_user", "password": "drive1234", "display_name": "网盘用户"},
+            json={"username": "drive_user", "password": "drive123456", "display_name": "网盘用户"},
         )
         drive_login_api = client.post(
-            "/api/auth/login", json={"username": "drive_user", "password": "drive1234"}
+            "/api/auth/login", json={"username": "drive_user", "password": "drive123456"}
         )
         drive_headers = auth(drive_login_api.json()["token"])
 
@@ -943,7 +950,7 @@ def main() -> int:
         )
         web_login = client.post(
             "/drive/login",
-            data={"username": "drive_user", "password": "drive1234"},
+            data={"username": "drive_user", "password": "drive123456"},
             follow_redirects=False,
         )
         check(
@@ -1003,7 +1010,7 @@ def main() -> int:
 
         reset = client.post(
             "/admin/users/2/reset-password",
-            data={"new_password": "newdemo123"},
+            data={"new_password": "newdemo1234"},
             cookies=admin_login.cookies,
         )
         check(reset.status_code == 303, "管理员重置用户密码")
@@ -1011,11 +1018,18 @@ def main() -> int:
             "/api/auth/login", json={"username": "demo", "password": "demo1234"}
         )
         new_login = client.post(
-            "/api/auth/login", json={"username": "demo", "password": "newdemo123"}
+            "/api/auth/login", json={"username": "demo", "password": "newdemo1234"}
         )
         check(old_login.status_code == 401 and new_login.status_code == 200, "重置后密码生效")
+        check(
+            client.get("/api/auth/me", headers=demo_headers).status_code == 401,
+            "重置密码后旧会话失效",
+        )
 
-        cancel = client.post(f"/api/shares/{share_id}/cancel", headers=demo_headers)
+        new_demo_headers = auth(new_login.json()["token"])
+        cancel = client.post(
+            f"/api/shares/{share_id}/cancel", headers=new_demo_headers
+        )
         check(cancel.status_code == 200, "取消共享")
         invalid_manifest = client.get(f"/api/public/shares/{share['token']}/manifest")
         check(invalid_manifest.status_code == 404, "取消后公开 manifest 失效")

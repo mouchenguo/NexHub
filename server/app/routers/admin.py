@@ -17,6 +17,7 @@ from ..config import settings
 from ..deps import ADMIN_COOKIE, admin_page_user, issue_token
 from ..nps_service import active_temp_tunnels, check_status, get_config as get_nps_config, save_config as save_nps_config
 from ..oss_service import oss_service
+from ..rate_limit import enforce_rate_limit
 from ..registration import (
     STATUS_APPROVED,
     STATUS_LABELS,
@@ -95,13 +96,20 @@ def admin_login(
     username: str = Form(...),
     password: str = Form(...),
 ):
+    ip = client_ip(request)
+    enforce_rate_limit(
+        f"admin-login:{ip}",
+        limit=10,
+        window_seconds=300,
+        message="登录尝试过于频繁",
+    )
     user = db.query_one("SELECT * FROM users WHERE username = ?", (username.strip(),))
     if (
         not user
         or user.get("role") != "admin"
         or not verify_password(password, user["password_hash"], user["password_salt"])
     ):
-        db.log_event("warning", "auth", f"管理后台登录失败：{username}", ip=client_ip(request))
+        db.log_event("warning", "auth", f"管理后台登录失败：{username}", ip=ip)
         return render(
             request,
             "admin/login.html",
@@ -131,7 +139,7 @@ def admin_login(
     token = issue_token(user)
     db.execute("UPDATE users SET last_login = ? WHERE id = ?", (db.utcnow(), user["id"]))
     db.log_event(
-        "info", "auth", "管理员登录 Web 后台", user_id=user["id"], ip=client_ip(request)
+        "info", "auth", "管理员登录 Web 后台", user_id=user["id"], ip=ip
     )
     response = RedirectResponse("/admin", status_code=303)
     response.set_cookie(
@@ -139,8 +147,8 @@ def admin_login(
         token,
         max_age=settings.token_ttl_hours * 3600,
         httponly=True,
-        samesite="lax",
-        secure=settings.cookie_secure,
+        samesite="strict",
+        secure=settings.cookie_secure or request.url.scheme == "https",
         path="/",
     )
     return response
@@ -305,11 +313,12 @@ def admin_reset_password(
     target = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
     if not target:
         return _redirect("/admin/users", "用户不存在", "error")
-    if len(new_password) < 6:
-        return _redirect("/admin/users", "新密码至少需要 6 位", "error")
+    if len(new_password) < 10:
+        return _redirect("/admin/users", "新密码至少需要 10 位", "error")
     password_hash, salt = hash_password(new_password)
     db.execute(
-        "UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?",
+        "UPDATE users SET password_hash = ?, password_salt = ?, "
+        "session_version = session_version + 1 WHERE id = ?",
         (password_hash, salt, user_id),
     )
     db.log_event(

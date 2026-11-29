@@ -18,6 +18,7 @@ import logging
 import mimetypes
 import os
 import re
+import threading
 import time
 import urllib.parse
 from http.cookies import SimpleCookie
@@ -39,6 +40,21 @@ GITHUB_URL = os.environ.get("NEXHUB_GITHUB_URL", "https://github.com/mouchenguo/
 MAX_BODY_BYTES = MAX_ARCHIVE_BYTES + 1024 * 1024
 REVIEW_COOKIE = "nexhub_plugin_review"
 REVIEW_TTL = 12 * 60 * 60
+_UPLOAD_SLOTS = threading.BoundedSemaphore(4)
+_RATE_LOCK = threading.Lock()
+_RATE_EVENTS: dict[str, list[float]] = {}
+
+
+def _rate_limit(key: str, limit: int, window: int) -> bool:
+    now = time.monotonic()
+    with _RATE_LOCK:
+        events = [value for value in _RATE_EVENTS.get(key, []) if value >= now - window]
+        if len(events) >= limit:
+            _RATE_EVENTS[key] = events
+            return False
+        events.append(now)
+        _RATE_EVENTS[key] = events
+    return True
 
 
 def _human_size(value: int) -> str:
@@ -223,6 +239,16 @@ class PluginHandler(BaseHTTPRequestHandler):
             return True
         return "application/json" in accept or not accept
 
+    def _review_network_allowed(self) -> bool:
+        allowed = {
+            item.strip()
+            for item in os.environ.get(
+                "NEXHUB_PLUGIN_REVIEW_ALLOW_IPS", "127.0.0.1,::1"
+            ).split(",")
+            if item.strip()
+        }
+        return self.client_address[0] in allowed
+
     def _review_token(self, user: str) -> str:
         _, password = self.market.review_credentials()
         payload = f"{user}:{int(time.time())}"
@@ -383,14 +409,19 @@ class PluginHandler(BaseHTTPRequestHandler):
             return
         if path in ("/nexhub/plugin", "/nexhub/plugin/"):
             if self._wants_json(query):
-                self._send_json({"plugins": self.market.plugins()})
+                self._send_json(self.market.signed_plugins_payload())
             else:
                 self._market_page(query)
             return
         if path in ("/nexhub/plugin/api", "/nexhub/plugin/api/"):
-            self._send_json({"plugins": self.market.plugins(), "stats": self.market.stats()})
+            payload = self.market.signed_plugins_payload()
+            payload["stats"] = self.market.stats()
+            self._send_json(payload)
             return
         if path in ("/nexhub/plugin/review", "/nexhub/plugin/review/"):
+            if not self._review_network_allowed():
+                self._send_json({"detail": "review console is local-only"}, 403)
+                return
             reviewer = self._review_user()
             if not reviewer:
                 self._review_login_page()
@@ -400,6 +431,9 @@ class PluginHandler(BaseHTTPRequestHandler):
             self._review_page(reviewer, message, message_type if message_type in ("ok", "error") else "ok")
             return
         if path in ("/nexhub/plugin/review/logout", "/nexhub/plugin/review/logout/"):
+            if not self._review_network_allowed():
+                self._send_json({"detail": "review console is local-only"}, 403)
+                return
             self._redirect(
                 "/nexhub/plugin/review",
                 headers={
@@ -479,9 +513,36 @@ class PluginHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
+        peer = self.client_address[0]
+        fetch_site = self.headers.get("Sec-Fetch-Site", "").lower()
+        if fetch_site and fetch_site not in {"same-origin", "none"}:
+            self._send_json({"detail": "cross-site request rejected"}, 403)
+            return
+        if path in ("/nexhub/plugin/review/login", "/nexhub/plugin/review/login/"):
+            if not self._review_network_allowed():
+                self._send_json({"detail": "review console is local-only"}, 403)
+                return
+            if not _rate_limit(f"login:{peer}", 10, 300):
+                self._send_json({"detail": "too many login attempts"}, 429)
+                return
+        if path in ("/nexhub/plugin/upload", "/nexhub/plugin/upload/"):
+            if not _rate_limit(f"upload:{peer}", 5, 3600):
+                self._send_json({"detail": "too many uploads"}, 429)
+                return
+            if not _UPLOAD_SLOTS.acquire(blocking=False):
+                self._send_json({"detail": "upload queue busy"}, 429)
+                return
+        else:
+            _UPLOAD_SLOTS_ACQUIRED = False
+        if path in ("/nexhub/plugin/upload", "/nexhub/plugin/upload/"):
+            _UPLOAD_SLOTS_ACQUIRED = True
         body = self._read_body()
         if body is None:
+            if _UPLOAD_SLOTS_ACQUIRED:
+                _UPLOAD_SLOTS.release()
             return
+        if _UPLOAD_SLOTS_ACQUIRED:
+            _UPLOAD_SLOTS.release()
         if path in ("/nexhub/plugin/upload", "/nexhub/plugin/upload/"):
             try:
                 fields, filenames = self._parse_multipart(body, self.headers.get("Content-Type", ""))
@@ -523,6 +584,9 @@ class PluginHandler(BaseHTTPRequestHandler):
                 self._review_login_page(str(exc))
             return
         if path in ("/nexhub/plugin/review", "/nexhub/plugin/review/"):
+            if not self._review_network_allowed():
+                self._send_json({"detail": "review console is local-only"}, 403)
+                return
             reviewer = self._review_user()
             if not reviewer:
                 self._review_login_page("会话已过期，请重新登录")

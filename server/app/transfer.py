@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from . import db
-from .common import normalize_rel_path, share_manifest
+from .common import normalize_rel_path, share_manifest, validate_temp_share_url
 from .oss_service import oss_service
 
 
@@ -56,9 +56,15 @@ def stream_share_file(share: dict, relative_path: str):
     local_url = (share.get("local_url") or "").rstrip("/")
     if not local_url:
         raise HTTPException(status_code=503, detail="临时共享未配置穿透地址或发布者已离线")
+    try:
+        local_url = validate_temp_share_url(local_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=f"临时共享地址无效：{exc}") from exc
     url = f"{local_url}/file/{share['token']}/{quote(item['path'], safe='/')}"
     try:
-        upstream = requests.get(url, stream=True, timeout=(10, 300))
+        upstream = requests.get(
+            url, stream=True, timeout=(10, 300), allow_redirects=False
+        )
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail=f"穿透通道不可达：{exc}") from exc
     if upstream.status_code >= 400:

@@ -10,7 +10,7 @@ class RegisterIn(BaseModel):
     username: str = Field(
         min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$"
     )
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=10, max_length=128)
     display_name: str = Field(default="", max_length=32)
 
     @field_validator("display_name")
@@ -26,7 +26,7 @@ class LoginIn(BaseModel):
 
 class ChangePasswordIn(BaseModel):
     old_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=6, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
 
 
 class UpdateProfileIn(BaseModel):

@@ -7,6 +7,8 @@ import shutil
 import zipfile
 from pathlib import Path
 
+from release_signing import DEFAULT_KEY, sign_plugin_index
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "plugin_src"
 DIST = ROOT / "plugin_dist"
@@ -84,6 +86,11 @@ def main() -> int:
     (DIST / "index.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    if not DEFAULT_KEY.is_file():
+        raise SystemExit(
+            f"缺少发布签名私钥：{DEFAULT_KEY}。请配置后再构建插件索引。"
+        )
+    sign_plugin_index(DIST / "index.json", DEFAULT_KEY)
     for item in items:
         print(item["id"], item["version"], item["size"], item["sha256"][:16])
     print("index", DIST / "index.json")

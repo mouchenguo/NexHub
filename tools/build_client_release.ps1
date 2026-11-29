@@ -32,6 +32,17 @@ try {
         --hidden-import nexhub.npc_admin `
         --hidden-import win32crypt `
         --hidden-import yaml `
+        --exclude-module numpy `
+        --exclude-module scipy `
+        --exclude-module matplotlib `
+        --exclude-module PIL `
+        --exclude-module pandas `
+        --exclude-module setuptools `
+        --exclude-module pkg_resources `
+        --exclude-module pip `
+        --exclude-module wheel `
+        --exclude-module tkinter `
+        --exclude-module pytest `
         main.py
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller failed with exit code $LASTEXITCODE."

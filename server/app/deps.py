@@ -19,6 +19,11 @@ def _user_from_token(token: str) -> dict | None:
         return None
     if str(user.get("status") or "approved") != "approved":
         return None
+    try:
+        if int(payload.get("sv", 0)) != int(user.get("session_version") or 1):
+            return None
+    except (TypeError, ValueError):
+        return None
     return user
 
 
@@ -72,4 +77,8 @@ def admin_page_user(request: Request) -> dict:
 
 
 def issue_token(user: dict) -> str:
-    return create_token(int(user["id"]), user.get("role", "user"))
+    return create_token(
+        int(user["id"]),
+        user.get("role", "user"),
+        session_version=int(user.get("session_version") or 1),
+    )

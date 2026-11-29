@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 import requests
 
 from ..paths import app_data_dir, user_plugins_dir
+from ..release_signature import verify_signed_payload
 from .plugin_manager import PluginRecord
 
 logger = logging.getLogger("nexhub.plugins")
@@ -90,7 +91,15 @@ def fetch_market_plugins(url: str, timeout: int = 15) -> list[MarketPlugin]:
     )
     response.raise_for_status()
     payload = response.json()
-    raw_items = payload.get("plugins") if isinstance(payload, dict) else payload
+    if not isinstance(payload, dict):
+        raise ValueError("插件清单缺少签名")
+    signed_payload = {"plugins": payload.get("plugins") or []}
+    signature = str(payload.get("index_signature") or "")
+    if not verify_signed_payload(
+        {**signed_payload, "signature": signature}, signature_key="signature"
+    ):
+        raise ValueError("插件清单签名无效，已拒绝加载")
+    raw_items = payload.get("plugins")
     if not isinstance(raw_items, list):
         raise ValueError("插件清单格式无效：需要 plugins 数组")
     items: list[MarketPlugin] = []
@@ -169,7 +178,10 @@ def download_package(
             digest.update(chunk)
     actual = digest.hexdigest().upper()
     expected = (expected_sha256 or "").strip().upper()
-    if expected and actual != expected:
+    if len(expected) != 64 or any(char not in "0123456789ABCDEF" for char in expected):
+        part.unlink(missing_ok=True)
+        raise ValueError("插件清单缺少有效的 SHA-256，已拒绝安装")
+    if actual != expected:
         part.unlink(missing_ok=True)
         raise ValueError(f"插件包 SHA-256 校验失败：{actual[:12]}…")
     os.replace(part, target)

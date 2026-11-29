@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -17,6 +18,7 @@ from ..common import (
     sanitize_manifest,
     share_manifest,
     share_payload,
+    validate_temp_share_url,
     web_base,
 )
 from ..config import settings
@@ -36,6 +38,7 @@ from ..share_ops import (
 from ..transfer import find_file, stream_share_file
 
 router = APIRouter(prefix="/api/shares", tags=["shares"])
+_SHARE_CREATE_LOCK = threading.Lock()
 
 
 def _require_owner(share: dict, user: dict) -> None:
@@ -87,8 +90,17 @@ def create_share(
                 status_code=400,
                 detail="文件总大小已达到 5GB，仅支持临时穿透共享",
             )
-        if not cleanup_oss_capacity(total_size, int(user["id"]), client_ip(request)):
-            raise HTTPException(status_code=507, detail="全局 OSS 容量不足，请联系管理员扩容")
+        with _SHARE_CREATE_LOCK:
+            if not cleanup_oss_capacity(
+                total_size,
+                int(user["id"]),
+                int(user["id"]),
+                client_ip(request),
+            ):
+                raise HTTPException(
+                    status_code=507,
+                    detail="OSS 容量不足；系统不会删除其他用户的共享",
+                )
     else:
         if settings.nps_auto_tunnel:
             try:
@@ -98,8 +110,11 @@ def create_share(
             local_url = temp_route["local_url"]
         else:
             local_url = (payload.local_url or "").strip().rstrip("/")
-            if local_url and not local_url.startswith(("http://", "https://")):
-                raise HTTPException(status_code=400, detail="穿透地址必须以 http(s):// 开头")
+            if local_url:
+                try:
+                    local_url = validate_temp_share_url(local_url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         share_id = db.execute(
@@ -167,6 +182,17 @@ async def upload_file(
     if not expected:
         raise HTTPException(status_code=400, detail="文件不在 manifest 范围内")
 
+    expected_size = int(expected.get("size") or 0)
+    content_length = request.headers.get("content-length", "").strip()
+    if content_length:
+        try:
+            if int(content_length) != expected_size:
+                raise HTTPException(
+                    status_code=400, detail="上传大小与共享 manifest 声明不一致"
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Content-Length 不合法") from exc
+
     settings.upload_temp_dir.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(dir=settings.upload_temp_dir, prefix="nexhub-upload-")
     total = 0
@@ -174,9 +200,17 @@ async def upload_file(
         with os.fdopen(fd, "wb") as handle:
             async for chunk in request.stream():
                 total += len(chunk)
-                if total > settings.max_oss_bytes:
-                    raise HTTPException(status_code=413, detail="单个文件超过 5GB 限制")
+                if total > expected_size:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="上传内容超过共享 manifest 声明的文件大小",
+                    )
                 handle.write(chunk)
+        if total != expected_size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"上传大小不一致：声明 {expected_size} 字节，实际 {total} 字节",
+            )
         key, size = await run_in_threadpool(
             oss_service.put_file,
             drive_prefix(int(share["owner_id"]))
@@ -185,6 +219,10 @@ async def upload_file(
             relative,
             Path(temp_name),
         )
+        if int(size) != expected_size:
+            raise HTTPException(
+                status_code=400, detail="上传后的文件大小与 manifest 不一致"
+            )
         if int(share.get("mirror_to_drive") or 0):
             # 复用同一次上传：共享与网盘指向同一个 OSS 对象，不重复上传
             register_drive_file(int(share["owner_id"]), relative, key, size)

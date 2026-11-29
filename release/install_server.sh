@@ -27,8 +27,23 @@ fi
 
 unzip -oq "$BUNDLE" -d "$APP_DIR"
 if [ ! -f "$APP_DIR/.env" ]; then
-  cp "$APP_DIR/.env.example" "$APP_DIR/.env"
-  echo "Created $APP_DIR/.env from .env.example; fill in production secrets."
+  umask 077
+  DB_SECRET="$(openssl rand -hex 32)"
+  ADMIN_PASSWORD="$(openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 24)"
+  cat > "$APP_DIR/.env" <<EOF
+NEXHUB_HOST=0.0.0.0
+NEXHUB_PORT=8000
+NEXHUB_ADMIN_USERNAME=admin
+NEXHUB_ADMIN_PASSWORD=$ADMIN_PASSWORD
+NEXHUB_SECRET_KEY=$DB_SECRET
+NEXHUB_TOKEN_TTL_HOURS=168
+NEXHUB_COOKIE_SECURE=false
+NEXHUB_REGISTRATION_AUTO_APPROVE=0
+NEXHUB_TRUSTED_PROXY_IPS=127.0.0.1,::1
+EOF
+  printf '%s\n' "$ADMIN_PASSWORD" > "$APP_DIR/initial_admin_password.txt"
+  chmod 600 "$APP_DIR/.env" "$APP_DIR/initial_admin_password.txt"
+  echo "Created a secure $APP_DIR/.env. Initial admin password: $APP_DIR/initial_admin_password.txt"
 fi
 
 if [ ! -x "$APP_DIR/.venv/bin/python" ]; then

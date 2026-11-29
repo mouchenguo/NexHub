@@ -29,7 +29,9 @@ def main() -> int:
         reload=args.reload,
         reload_dirs=[str(SERVER_ROOT / "app")] if args.reload else None,
         proxy_headers=True,
-        forwarded_allow_ips="*",
+        forwarded_allow_ips=os.environ.get(
+            "NEXHUB_TRUSTED_PROXY_IPS", "127.0.0.1,::1"
+        ),
     )
     return 0
 

@@ -6,6 +6,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import db
 from .config import settings
@@ -192,10 +193,56 @@ def format_dt(value: str | None, with_time: bool = True) -> str:
 
 
 def client_ip(request) -> str:
+    peer = request.client.host if request.client else ""
+    trusted = {
+        item.strip()
+        for item in (settings.trusted_proxy_ips or "").split(",")
+        if item.strip()
+    }
     forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
+    if forwarded and peer in trusted:
         return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    return peer
+
+
+def validate_temp_share_url(raw: str) -> str:
+    """Allow only an NPS host and the configured public tunnel port range."""
+    value = (raw or "").strip().rstrip("/")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("穿透地址格式不正确") from exc
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("穿透地址必须以 http(s):// 开头且不能包含认证信息")
+    allowed_hosts = set()
+    for value in (
+        db.get_setting("nps_domain", settings.nps_domain),
+        db.get_setting("nps_server_addr", settings.nps_server_addr),
+    ):
+        candidate = str(value).strip()
+        if not candidate:
+            continue
+        if "://" in candidate:
+            candidate = urlsplit(candidate).hostname or ""
+        allowed_hosts.add(candidate.lower())
+    if parsed.hostname.lower() not in allowed_hosts:
+        raise ValueError("穿透地址主机不在服务端允许的 NPS 域名范围内")
+    actual_port = port or (443 if parsed.scheme == "https" else 80)
+    if not (
+        settings.nps_tunnel_port_start
+        <= actual_port
+        <= settings.nps_tunnel_port_end
+    ):
+        raise ValueError("穿透地址端口不在服务端允许的范围内")
+    return value
 
 
 def log_download(

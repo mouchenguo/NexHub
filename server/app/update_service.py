@@ -13,6 +13,8 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
+from .release_signature import verify_signed_payload
+
 DEFAULT_UPDATE_FEED = "https://api.github.com/repos/mouchenguo/NexHub/releases"
 SERVER_PACKAGE_NAME = "NexHub-Server-Deploy.zip"
 MIRROR_MANIFEST = "latest.json"
@@ -139,6 +141,8 @@ def _from_github_release(
 
 
 def _from_manifest(data: dict, feed_url: str, current_version: str) -> ServerUpdateInfo:
+    if not verify_signed_payload(data):
+        raise ValueError("更新清单签名无效")
     latest_version = _clean_version(str(data.get("version") or ""))
     if not latest_version:
         raise ValueError("更新清单缺少 version 字段")

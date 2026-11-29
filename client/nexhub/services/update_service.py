@@ -15,6 +15,7 @@ import requests
 
 from ..config import AppConfig
 from ..paths import VERSION
+from ..release_signature import verify_signed_payload
 
 
 @dataclass
@@ -69,6 +70,10 @@ def check_for_updates(config: AppConfig, timeout: int = 8) -> UpdateInfo:
     response = requests.get(manifest_url, timeout=timeout)
     response.raise_for_status()
     data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("更新文件格式不正确")
+    if not verify_signed_payload(data):
+        raise ValueError("更新文件签名无效，已拒绝使用")
     latest_version = str(data.get("version", "")).strip().lstrip("v")
     if not latest_version:
         raise ValueError("更新文件缺少 version 字段")

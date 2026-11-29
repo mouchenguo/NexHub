@@ -21,7 +21,7 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import paramiko
 
@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "release"
 CLIENT_DIST = ROOT / "client" / "dist"
 PLUGIN_DIST = ROOT / "plugin_dist"
+PLUGIN_SERVER = ROOT / "plugin_server"
 
 
 def log(message: str) -> None:
@@ -164,8 +165,20 @@ def upload_plugins(client: paramiko.SSHClient, remote: str) -> None:
     if not PLUGIN_DIST.is_dir():
         log("skip plugins: plugin_dist 不存在")
         return
+    remote_root = str(PurePosixPath(remote).parent)
     sftp = client.open_sftp()
     try:
+        signing_key = ROOT / ".tmp" / "release_signing_key.pem"
+        if not signing_key.is_file():
+            raise SystemExit(f"缺少插件索引签名私钥：{signing_key}")
+        put(sftp, signing_key, f"{remote_root}/release_signing_key.pem")
+        for path in sorted(PLUGIN_SERVER.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            relative = path.relative_to(PLUGIN_SERVER).as_posix()
+            if relative.startswith("dist/"):
+                continue
+            put(sftp, path, f"{remote_root}/{relative}")
         for path in sorted(PLUGIN_DIST.rglob("*")):
             if not path.is_file():
                 continue
@@ -173,6 +186,11 @@ def upload_plugins(client: paramiko.SSHClient, remote: str) -> None:
             put(sftp, path, f"{remote}/{relative}")
     finally:
         sftp.close()
+    run(
+        client,
+        f"chown nexhub:nexhub {remote_root}/release_signing_key.pem; "
+        f"chmod 600 {remote_root}/release_signing_key.pem",
+    )
 
 
 def main() -> int:
@@ -206,6 +224,7 @@ def main() -> int:
             f"chmod -R a+rX {args.plugin_dist} {args.app_dir}/downloads; "
             f"stat -c '%n %s' {args.app_dir}/downloads/latest.json",
         )
+        run(client, "systemctl restart nexhub-plugin-market.service")
         log("== 远端核对 ==")
         run(client, "curl -s --max-time 10 http://127.0.0.1:8000/api/health")
         run(client, "curl -s --max-time 10 http://127.0.0.1:8000/nexhub/downloads/latest.json")

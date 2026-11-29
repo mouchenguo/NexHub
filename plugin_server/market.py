@@ -20,13 +20,16 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9._+-]{1,32}$")
 SAFE_FILE_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
-MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
-MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES = 192 * 1024 * 1024
 MAX_ICON_BYTES = 2 * 1024 * 1024
-MAX_PENDING = 50
+MAX_PENDING = 20
 
 
 class MarketError(ValueError):
@@ -78,6 +81,12 @@ class PluginMarket:
         self.index_path = self.dist / "index.json"
         self.review_log_path = self.dist / "review_log.json"
         self.password_file = self.base_dir / "review_password.txt"
+        self.signing_key_path = Path(
+            os.environ.get(
+                "NEXHUB_RELEASE_SIGNING_KEY",
+                str(self.base_dir / "release_signing_key.pem"),
+            )
+        )
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------- public data
@@ -85,6 +94,41 @@ class PluginMarket:
         data = _json_read(self.index_path, {"plugins": []})
         items = data.get("plugins") if isinstance(data, dict) else []
         return [item for item in items if isinstance(item, dict) and item.get("id")]
+
+    def _sign_index(self, entries: list[dict]) -> str:
+        try:
+            key = serialization.load_pem_private_key(
+                self.signing_key_path.read_bytes(), password=None
+            )
+            if not isinstance(key, Ed25519PrivateKey):
+                raise ValueError("签名密钥类型不是 Ed25519")
+            payload = json.dumps(
+                {"plugins": entries},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            import base64
+
+            return base64.b64encode(key.sign(payload)).decode("ascii")
+        except OSError as exc:
+            raise MarketError(f"发布签名密钥不可用：{exc}") from exc
+
+    def signed_plugins_payload(self) -> dict:
+        entries = self.plugins()
+        return {
+            "plugins": entries,
+            "index_signature": self._sign_index(entries),
+        }
+
+    def _write_index(self, entries: list[dict]) -> None:
+        _json_write(
+            self.index_path,
+            {
+                "plugins": entries,
+                "index_signature": self._sign_index(entries),
+            },
+        )
 
     def stats(self) -> dict:
         return {
@@ -306,7 +350,7 @@ class PluginMarket:
                 entry["icon_url"] = icon_url
             entries = [item for item in entries if item.get("id") != plugin_id]
             entries.append(entry)
-            _json_write(self.index_path, {"plugins": entries})
+            self._write_index(entries)
             # 只有确认新包已写入清单后才删除待审核文件。
             package_path.unlink(missing_ok=True)
             (self.pending_dir / f"{upload_id}.json").unlink(missing_ok=True)

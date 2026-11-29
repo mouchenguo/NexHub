@@ -11,6 +11,7 @@ from ..compat import (
     server_info,
 )
 from ..deps import get_current_user, issue_token
+from ..rate_limit import enforce_rate_limit
 from ..registration import STATUS_APPROVED, evaluate_registration, status_error
 from ..schemas import ChangePasswordIn, LoginIn, RegisterIn, UpdateProfileIn
 from ..security import hash_password, verify_password
@@ -22,6 +23,13 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 def register(payload: RegisterIn, request: Request):
     require_compatible_client(request)
     username = normalize_account_text(payload.username)
+    ip = client_ip(request)
+    enforce_rate_limit(
+        f"register:{ip}",
+        limit=20,
+        window_seconds=3600,
+        message="注册请求过于频繁，请稍后再试",
+    )
     if db.query_one("SELECT id FROM users WHERE username = ?", (username,)):
         raise HTTPException(status_code=409, detail="该用户名已被注册")
     display_name = normalize_account_text(payload.display_name) or username
@@ -39,7 +47,7 @@ def register(payload: RegisterIn, request: Request):
         "auth",
         f"新用户注册：{username}（{review_message}，客户端 v{client_version}）",
         user_id=user_id,
-        ip=client_ip(request),
+        ip=ip,
     )
     approved = status == STATUS_APPROVED
     return {
@@ -61,6 +69,16 @@ def register(payload: RegisterIn, request: Request):
 def login(payload: LoginIn, request: Request):
     require_compatible_client(request)
     identifier = normalize_account_text(payload.username)
+    ip = client_ip(request)
+    enforce_rate_limit(
+        f"login-ip:{ip}", limit=20, window_seconds=300, message="登录尝试过于频繁"
+    )
+    enforce_rate_limit(
+        f"login-id:{ip}:{identifier.casefold()}",
+        limit=8,
+        window_seconds=300,
+        message="该账号登录尝试过于频繁",
+    )
     if not identifier:
         raise HTTPException(status_code=400, detail="请输入用户名或昵称")
     user = db.query_one("SELECT * FROM users WHERE username = ?", (identifier,))
@@ -73,7 +91,7 @@ def login(payload: LoginIn, request: Request):
                 "warning",
                 "auth",
                 f"昵称登录冲突：{identifier}",
-                ip=client_ip(request),
+                ip=ip,
             )
             raise HTTPException(
                 status_code=409,
@@ -87,7 +105,7 @@ def login(payload: LoginIn, request: Request):
             "warning",
             "auth",
             f"登录失败：{payload.username}",
-            ip=client_ip(request),
+            ip=ip,
         )
         raise HTTPException(status_code=401, detail="用户名/昵称或密码错误")
     status = str(user.get("status") or STATUS_APPROVED)
@@ -97,7 +115,7 @@ def login(payload: LoginIn, request: Request):
             "auth",
             f"审核未通过账号尝试登录：{user['username']}（{status}）",
             user_id=user["id"],
-            ip=client_ip(request),
+            ip=ip,
         )
         raise HTTPException(status_code=403, detail=status_error(status))
     if not user.get("enabled"):
@@ -110,7 +128,7 @@ def login(payload: LoginIn, request: Request):
         "auth",
         f"用户登录：{user['username']}（客户端 v{client_version}）",
         user_id=user["id"],
-        ip=client_ip(request),
+        ip=ip,
     )
     return {
         "token": issue_token(user),
@@ -168,10 +186,12 @@ def change_password(
         raise HTTPException(status_code=400, detail="新密码不能与当前密码相同")
     password_hash, salt = hash_password(payload.new_password)
     db.execute(
-        "UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?",
+        "UPDATE users SET password_hash = ?, password_salt = ?, "
+        "session_version = session_version + 1 WHERE id = ?",
         (password_hash, salt, user["id"]),
     )
     db.log_event(
         "info", "auth", "用户修改了登录密码", user_id=user["id"], ip=client_ip(request)
     )
-    return {"ok": True}
+    updated = db.query_one("SELECT * FROM users WHERE id = ?", (user["id"],))
+    return {"ok": True, "token": issue_token(updated)}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -78,12 +79,50 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     response.headers.setdefault("X-NexHub-Server-Version", settings.version)
     response.headers.setdefault("X-NexHub-Api-Version", str(API_VERSION))
     response.headers.setdefault("X-NexHub-Min-Client-Version", MIN_CLIENT_VERSION)
     if request.url.path.startswith("/admin"):
         response.headers.setdefault("Cache-Control", "no-store")
+    if request.url.scheme == "https":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
     return response
+
+
+@app.middleware("http")
+async def request_origin_guard(request: Request, call_next):
+    host = request.headers.get("host", "")
+    allowed_hosts = {
+        item.strip().lower()
+        for item in (settings.allowed_hosts or "").split(",")
+        if item.strip()
+    }
+    if allowed_hosts:
+        try:
+            request_host = urlsplit(f"//{host}").hostname or ""
+        except ValueError:
+            request_host = ""
+        if request_host.lower() not in allowed_hosts:
+            return JSONResponse(status_code=400, content={"detail": "Host 不在允许范围内"})
+
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and request.cookies.get("nexhub_admin")
+    ):
+        fetch_site = request.headers.get("sec-fetch-site", "").lower()
+        origin = request.headers.get("origin", "")
+        referer = request.headers.get("referer", "")
+        expected_origin = f"{request.url.scheme}://{host}"
+        if fetch_site and fetch_site not in {"same-origin", "none"}:
+            return JSONResponse(status_code=403, content={"detail": "跨站请求已拒绝"})
+        candidate = origin or referer
+        if candidate and not candidate.startswith(expected_origin + "/") and candidate != expected_origin:
+            return JSONResponse(status_code=403, content={"detail": "请求来源不合法"})
+    return await call_next(request)
 
 
 @app.exception_handler(Exception)

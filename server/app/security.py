@@ -54,11 +54,17 @@ def get_secret_key() -> str:
         return settings.secret_key
 
 
-def create_token(user_id: int, role: str, ttl_hours: int | None = None) -> str:
+def create_token(
+    user_id: int,
+    role: str,
+    ttl_hours: int | None = None,
+    session_version: int = 1,
+) -> str:
     now = int(time.time())
     payload = {
         "sub": str(user_id),
         "role": role,
+        "sv": int(session_version),
         "iat": now,
         "exp": now + int((ttl_hours or settings.token_ttl_hours) * 3600),
     }
@@ -81,6 +87,8 @@ def decode_token(token: str) -> dict | None:
         if not hmac.compare_digest(expected, _b64decode(signature_part)):
             return None
         payload = json.loads(_b64decode(payload_part))
+        if not isinstance(payload, dict) or not payload.get("sub"):
+            return None
         if int(payload.get("exp", 0)) < int(time.time()):
             return None
         return payload

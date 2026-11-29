@@ -130,16 +130,16 @@
     <main>
       <section class="hero">
         <div>
-          <div class="badge"><span class="dot"></span> v0.1.7-beta 预发行</div>
+          <div class="badge"><span class="dot"></span> v0.1.8 安全更新</div>
           <h1>把文件与远程桌面<br><span>放进同一个工作台</span></h1>
           <p class="lead">NexHub 是面向 Windows 的共享与远程主机客户端：文件共享、OSS 长期缓存、临时穿透、RDP 主机、同账号在线设备和 NPS 隧道集中管理。</p>
           <div class="actions" id="download">
-            <a class="btn btn-primary" href="NexHub-Setup-0.1.7-beta.exe" download>↓ 下载 Windows 安装包</a>
-            <a class="btn btn-ghost" href="NexHub-v0.1.7-beta.exe" download>旧客户端单文件</a>
+            <a class="btn btn-primary" href="NexHub-Setup-0.1.8.exe" download>↓ 下载 Windows 安装包</a>
+            <a class="btn btn-ghost" href="NexHub-v0.1.8.exe" download>旧客户端单文件</a>
             <a class="btn btn-ghost" href="NexHub-Server-Deploy.zip">服务端一键部署包</a>
             <a class="btn btn-ghost" href="latest.json">查看更新信息</a>
           </div>
-          <div class="meta">Windows 10 / 11 · 安装包 / 单文件回退 / 便携版 · 当前预发行版 v0.1.7-beta</div>
+          <div class="meta">Windows 10 / 11 · 安装包 / 单文件回退 / 便携版 · 当前版本 v0.1.8</div>
         </div>
         <div class="preview" aria-hidden="true">
           <div class="preview-inner">
@@ -168,7 +168,7 @@
           <div class="card"><div class="icon">⟳</div><h3>服务端检查更新</h3><p>管理后台读取 GitHub Releases，显示版本、部署包与 SHA-256，不自动覆盖服务端。</p></div>
           <div class="card"><div class="icon">⌘</div><h3>版本兼容握手</h3><p>客户端与服务端交换 API 版本和能力；旧服务端降级核心功能，过低客户端明确提示升级。</p></div>
           <div class="card"><div class="icon">✦</div><h3>插件广场</h3><p>远程浏览、安装、更新和卸载插件；插件在独立进程运行，支持内存优化与Clash-Verge内置版。</p></div>
-          <div class="card"><div class="icon">◎</div><h3>注册与审核</h3><p>客户端内直接注册，服务端默认自动审核；也可切换人工审核并在后台通过或拒绝。</p></div>
+          <div class="card"><div class="icon">◎</div><h3>注册与审核</h3><p>客户端内直接注册，新账号默认进入人工审核，管理员可在后台通过或拒绝。</p></div>
           <div class="card"><div class="icon">◐</div><h3>轻量本地数据</h3><p>配置保存在本机，登录凭证加密存储；关闭窗口后可通过托盘继续运行。</p></div>
         </div>
       </section>
@@ -185,13 +185,13 @@
             </ul>
           </div>
           <div class="card" id="notes">
-            <div class="eyebrow">Release Notes</div><h2 style="font-size:24px;margin-bottom:16px">v0.1.7-beta</h2>
+            <div class="eyebrow">Security Release</div><h2 style="font-size:24px;margin-bottom:16px">v0.1.8</h2>
             <ul class="changelog">
-              <li>工作空间模式：主页成为唯一固定入口，侧栏按配置动态生成；「添加选项卡」可隐藏/恢复内置页面，隐藏页面保留实例与输入状态。</li>
-              <li>插件安装与加载分离：安装完成后询问是否加入工作空间；插件选项卡提供 manifest 快捷控件，配置窗口仍在独立进程中运行，并区分「从工作空间移除」与「卸载」。</li>
-              <li>原「工具箱」拆分：插件广场成为独立页面；仪表盘改为管理员专属（全站用量 + 最近系统日志 + 网页后台入口），新增只读接口 <code>GET /api/admin/overview</code>（普通用户 403）。</li>
-              <li>Clash-Verge内置版 1.4.3：系统代理状态每秒同步，关闭 Clash Verge 后插件窗口与卡片提示自动更新。</li>
-              <li>服务端新增 OSS 公网/内网 endpoint 切换（管理后台「OSS 系统配置」），只切换访问地址，不迁移对象、无需数据库升级。</li>
+              <li>修复 OSS 共享清理可影响其他用户数据的问题，容量不足时只清理当前用户自己的缓存。</li>
+              <li>上传接口按真实字节数执行配额校验；网页网盘增加单文件、批次和总量限制。</li>
+              <li>临时共享改为独立写凭证并默认关闭写回，公开分享链接不再具备本机写入权限。</li>
+              <li>新增登录与注册限流、密码长度要求、会话版本撤销、跨站请求检查和可信代理校验。</li>
+              <li>更新清单与插件索引启用 Ed25519 签名，客户端拒绝未签名或被篡改的更新。</li>
             </ul>
           </div>
         </div>
@@ -199,7 +199,7 @@
     </main>
 
     <footer>
-      <span>NexHub v0.1.7-beta · 文件共享与远程主机 · <a href="https://github.com/mouchenguo/NexHub" target="_blank" rel="noreferrer">GitHub</a></span>
+      <span>NexHub v0.1.8 · 文件共享与远程主机 · <a href="https://github.com/mouchenguo/NexHub" target="_blank" rel="noreferrer">GitHub</a></span>
       <span>更新清单：<a href="latest.json"><code>latest.json</code></a></span>
     </footer>
   </div>

@@ -5,6 +5,9 @@
 """
 from __future__ import annotations
 
+import hmac
+import os
+import secrets
 import socket
 import threading
 import time
@@ -25,21 +28,27 @@ class LocalShareEntry:
     root: Path
     files: dict[str, int] = field(default_factory=dict)
     storage_type: str = "temp"
+    write_token: str = ""
+    uploaded_bytes: int = 0
 
 
 _LOCK = threading.RLock()
 _SHARES: dict[str, LocalShareEntry] = {}
 _UPLOAD_LIMIT = 10 * 1024 ** 3
+_UPLOAD_TOTAL_LIMIT = 1024 ** 3
 
 
-def register_share(token: str, name: str, root: str | Path, files: list[dict]) -> None:
+def register_share(token: str, name: str, root: str | Path, files: list[dict]) -> str:
+    write_token = secrets.token_urlsafe(24)
     with _LOCK:
         _SHARES[token] = LocalShareEntry(
             token=token,
             name=name,
             root=Path(root).resolve(),
             files={item["path"]: int(item.get("size") or 0) for item in files},
+            write_token=write_token,
         )
+    return write_token
 
 
 def unregister_share(token: str) -> None:
@@ -107,8 +116,25 @@ def create_app() -> FastAPI:
 
     @app.post("/api/local/upload/{token}/{file_path:path}")
     async def upload(token: str, file_path: str, request: Request):
-        """预留上传接口：远程主机写回文件时使用，限制在共享根目录内。"""
-        entry = _get_entry(token)
+        """Opt-in writeback endpoint; the read-only share token is never accepted."""
+        if os.environ.get("NEXHUB_LOCAL_UPLOAD", "0").strip().lower() not in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            raise HTTPException(status_code=403, detail="共享写入功能未启用")
+        with _LOCK:
+            entry = next(
+                (
+                    item
+                    for item in _SHARES.values()
+                    if item.write_token and hmac.compare_digest(item.write_token, token)
+                ),
+                None,
+            )
+        if entry is None:
+            raise HTTPException(status_code=404, detail="写入凭证无效")
         try:
             safe_parts(file_path)
             target = safe_join(entry.root, f"_uploads/{file_path}")
@@ -119,10 +145,12 @@ def create_app() -> FastAPI:
         with target.open("wb") as handle:
             async for chunk in request.stream():
                 total += len(chunk)
-                if total > _UPLOAD_LIMIT:
+                if total > _UPLOAD_LIMIT or entry.uploaded_bytes + total > _UPLOAD_TOTAL_LIMIT:
                     target.unlink(missing_ok=True)
-                    raise HTTPException(status_code=413, detail="文件超过内嵌服务上传限制")
+                    raise HTTPException(status_code=413, detail="超过内嵌服务上传限制")
                 handle.write(chunk)
+        with _LOCK:
+            entry.uploaded_bytes += total
         return JSONResponse({"ok": True, "path": f"_uploads/{file_path}", "size": total})
 
     return app

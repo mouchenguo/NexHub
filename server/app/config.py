@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -58,19 +59,19 @@ def _resolve_path(raw: str, default: Path) -> Path:
 @dataclass
 class Settings:
     app_name: str = "NexHub Server"
-    version: str = "0.1.7-beta"
+    version: str = "0.1.8"
     base_dir: Path = BASE_DIR
     templates_dir: Path = BASE_DIR / "app" / "templates"
     static_dir: Path = BASE_DIR / "app" / "static"
     data_dir: Path = BASE_DIR / "data"
     db_path: Path = BASE_DIR / "data" / "nexhub.db"
-    secret_key: str = "nexhub-dev-secret-change-me"
+    secret_key: str = _env("NEXHUB_SECRET_KEY", "") or secrets.token_urlsafe(48)
     token_ttl_hours: int = _env_int("NEXHUB_TOKEN_TTL_HOURS", 24 * 7)
     admin_username: str = _env("NEXHUB_ADMIN_USERNAME", "admin")
-    admin_password: str = _env("NEXHUB_ADMIN_PASSWORD", "Admin@12345")
-    demo_password: str = _env("NEXHUB_DEMO_PASSWORD", "demo1234")
+    admin_password: str = _env("NEXHUB_ADMIN_PASSWORD", "")
+    demo_password: str = _env("NEXHUB_DEMO_PASSWORD", "")
     registration_auto_approve: bool = _env_bool(
-        "NEXHUB_REGISTRATION_AUTO_APPROVE", True
+        "NEXHUB_REGISTRATION_AUTO_APPROVE", False
     )
     update_feed_url: str = (
         _env(
@@ -93,6 +94,8 @@ class Settings:
         or "http://47.108.130.177:8001/nexhub"
     )
     cookie_secure: bool = _env_bool("NEXHUB_COOKIE_SECURE", False)
+    trusted_proxy_ips: str = _env("NEXHUB_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
+    allowed_hosts: str = _env("NEXHUB_ALLOWED_HOSTS", "")
     max_oss_bytes: int = _env_int("NEXHUB_MAX_OSS_BYTES", 5 * GIB)
     oss_default_quota_gb: int = _env_int("NEXHUB_OSS_QUOTA_GB", 50)
     oss_endpoint: str = _env("OSS_ENDPOINT", "")

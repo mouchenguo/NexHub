@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import unicodedata
+import secrets
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,7 +24,8 @@ CREATE TABLE IF NOT EXISTS users (
     status TEXT NOT NULL DEFAULT 'approved',
     created_at TEXT NOT NULL,
     last_login TEXT,
-    avatar_ext TEXT NOT NULL DEFAULT ''
+    avatar_ext TEXT NOT NULL DEFAULT '',
+    session_version INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS shares (
@@ -243,6 +245,10 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'"
             )
+        if "session_version" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"
+            )
         for user_row in conn.execute(
             "SELECT id, display_name FROM users WHERE display_name <> ''"
         ).fetchall():
@@ -310,6 +316,12 @@ def init_db() -> None:
                 "WHERE owner_id = ? AND nps_client_id = ?",
                 (host_id, row["owner_id"], row["nps_client_id"]),
             )
+    stored_secret = get_setting("jwt_secret", "")
+    if not stored_secret or stored_secret in {
+        "nexhub-dev-secret-change-me",
+        "please-change-this-to-a-long-random-secret",
+    }:
+        set_setting("jwt_secret", secrets.token_urlsafe(48))
     _seed()
 
 
@@ -317,16 +329,30 @@ def _seed() -> None:
     if query_one("SELECT id FROM users LIMIT 1"):
         return
     now = utcnow()
-    for username, password, display, role in (
+    account_specs = [
         (settings.admin_username, settings.admin_password, "系统管理员", "admin"),
         ("demo", settings.demo_password, "演示用户", "user"),
-    ):
+    ]
+    for username, password, display, role in account_specs:
+        generated_admin_password = ""
+        if not password and role == "admin":
+            password = secrets.token_urlsafe(24)
+            generated_admin_password = password
+        if not password:
+            continue
         password_hash, salt = hash_password(password)
         execute(
             "INSERT INTO users(username, display_name, password_hash, password_salt, role, enabled, created_at) "
             "VALUES(?, ?, ?, ?, ?, 1, ?)",
             (username, display, password_hash, salt, role, now),
         )
+        if generated_admin_password:
+            password_file = settings.data_dir / "initial_admin_password.txt"
+            password_file.write_text(generated_admin_password + "\n", encoding="utf-8")
+            try:
+                password_file.chmod(0o600)
+            except OSError:
+                pass
     set_setting("oss_quota_bytes", str(settings.oss_default_quota_gb * 1024 ** 3))
     set_setting("web_base", settings.web_base)
     set_setting("nps_server_addr", settings.nps_server_addr)

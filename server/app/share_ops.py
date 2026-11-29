@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import db
-from .common import global_oss_used, quota_bytes
+from .common import global_oss_used, quota_bytes, user_oss_used
 from .config import settings
 from .nps_api import NpsApiError, create_tcp_tunnel, delete_tunnel, list_tunnels
 from .nps_service import get_config as get_nps_config
@@ -121,21 +121,36 @@ def remove_share(share: dict, actor_id: int | None, ip: str, automatic: bool = F
     )
 
 
-def cleanup_oss_capacity(needed_bytes: int, actor_id: int | None, ip: str) -> bool:
-    """按创建时间从早到晚清理 OSS 共享，直到容量足够。
+def cleanup_oss_capacity(
+    needed_bytes: int, owner_id: int, actor_id: int | None, ip: str
+) -> bool:
+    """Clean only the caller's oldest OSS shares, never another user's data.
 
-    返回 False 表示即使清理全部历史 OSS 共享仍无法容纳新共享。
+    Returns False when the caller or the global quota still lacks space.
     """
     quota = quota_bytes()
+    if (
+        needed_bytes < 0
+        or user_oss_used(int(owner_id)) + needed_bytes > quota
+        or global_oss_used(active_only=True) + needed_bytes > quota
+    ):
+        candidates = db.query_all(
+            SHARE_SELECT
+            + "WHERE s.owner_id = ? AND s.storage_type = 'oss' "
+            "AND s.status = 'active' AND COALESCE(s.mirror_to_drive, 0) = 0 "
+            "ORDER BY s.created_at ASC",
+            (int(owner_id),),
+        )
+        for candidate in candidates:
+            if (
+                user_oss_used(int(owner_id)) + needed_bytes <= quota
+                and global_oss_used(active_only=True) + needed_bytes <= quota
+            ):
+                break
+            remove_share(candidate, actor_id, ip, automatic=True)
+
     used = global_oss_used(active_only=True)
-    candidates = db.query_all(
-        SHARE_SELECT
-        + "WHERE s.storage_type = 'oss' AND s.status = 'active' "
-        "ORDER BY s.created_at ASC"
+    return (
+        user_oss_used(int(owner_id)) + needed_bytes <= quota
+        and used + needed_bytes <= quota
     )
-    for candidate in candidates:
-        if used + needed_bytes <= quota:
-            break
-        remove_share(candidate, actor_id, ip, automatic=True)
-        used = max(0, used - int(candidate["total_size"]))
-    return used + needed_bytes <= quota
