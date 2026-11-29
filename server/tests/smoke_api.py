@@ -44,7 +44,10 @@ def check(condition: bool, message: str) -> None:
 
 
 def auth(token: str) -> dict:
-    return {"Authorization": f"Bearer {token}"}
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-NexHub-Client-Version": "0.1.8",
+    }
 
 
 def main() -> int:
@@ -78,12 +81,17 @@ def main() -> int:
             json={"username": "demo", "password": "demo1234"},
             headers={"X-NexHub-Client-Version": "0.0.1"},
         )
-        check(old_client_login.status_code == 426, "明确上报过低客户端版本时拒绝登录")
+        check(
+            old_client_login.status_code == 200
+            and old_client_login.json()["update_required"]
+            and old_client_login.json()["token"],
+            "旧客户端可完成登录并收到强制更新标记",
+        )
         old_client_api = client.get(
             "/api/auth/me",
             headers={**demo_headers, "X-NexHub-Client-Version": "0.0.1"},
         )
-        check(old_client_api.status_code == 426, "过低客户端版本不能调用鉴权接口")
+        check(old_client_api.status_code == 426, "旧客户端登录后不能调用业务接口")
         versioned_login = client.post(
             "/api/auth/login",
             json={"username": "demo", "password": "demo1234"},
@@ -447,6 +455,7 @@ def main() -> int:
             "/api/admin/overview",
             params={"limit": 5},
             cookies=admin_login.cookies,
+            headers={"X-NexHub-Client-Version": "0.1.8"},
         )
         payload = overview.json() if overview.status_code == 200 else {}
         usage = payload.get("usage") or {}

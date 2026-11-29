@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from .. import db
 from ..common import client_ip, normalize_account_text, user_payload
 from ..compat import (
-    require_compatible_client,
+    auth_server_info,
     request_client_version,
     server_info,
 )
@@ -21,7 +21,6 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 @router.post("/register")
 def register(payload: RegisterIn, request: Request):
-    require_compatible_client(request)
     username = normalize_account_text(payload.username)
     ip = client_ip(request)
     enforce_rate_limit(
@@ -50,6 +49,7 @@ def register(payload: RegisterIn, request: Request):
         ip=ip,
     )
     approved = status == STATUS_APPROVED
+    compatibility = auth_server_info(request)
     return {
         "status": status,
         "auto_approved": approved,
@@ -61,13 +61,14 @@ def register(payload: RegisterIn, request: Request):
         ),
         "token": issue_token(user) if approved else "",
         "user": user_payload(user),
-        "server": server_info(),
+        "server": compatibility,
+        "update_required": compatibility["update_required"],
+        "update_url": compatibility["update_url"],
     }
 
 
 @router.post("/login")
 def login(payload: LoginIn, request: Request):
-    require_compatible_client(request)
     identifier = normalize_account_text(payload.username)
     ip = client_ip(request)
     enforce_rate_limit(
@@ -130,10 +131,13 @@ def login(payload: LoginIn, request: Request):
         user_id=user["id"],
         ip=ip,
     )
+    compatibility = auth_server_info(request)
     return {
         "token": issue_token(user),
         "user": user_payload(user),
-        "server": server_info(),
+        "server": compatibility,
+        "update_required": compatibility["update_required"],
+        "update_url": compatibility["update_url"],
     }
 
 

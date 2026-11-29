@@ -37,11 +37,11 @@ def _bearer_token(authorization: str | None) -> str:
 def get_current_user(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict:
-    require_compatible_client(request)
     token = _bearer_token(authorization) or request.cookies.get(ADMIN_COOKIE, "")
     user = _user_from_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="未登录或登录状态已失效")
+    require_compatible_client(request)
     return user
 
 
@@ -55,11 +55,11 @@ def get_optional_user(
 def get_admin_user(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict:
-    require_compatible_client(request)
     token = _bearer_token(authorization) or request.cookies.get(ADMIN_COOKIE, "")
     user = _user_from_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="管理员未登录")
+    require_compatible_client(request)
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user
