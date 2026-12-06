@@ -26,9 +26,10 @@ from qfluentwidgets import (
 
 from ..workspace import FIXED_PAGE_IDS, PAGE_SPECS, PAGE_SPECS_BY_ID
 from ..widgets.common import ask_confirm, clear_layout, icon_button, make_button
+from ..widgets.surface import GlassDialog
 
 
-class WorkspaceManagerDialog(QDialog):
+class WorkspaceManagerDialog(GlassDialog):
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
         self.ctx = ctx

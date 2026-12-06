@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QApplication, QDialog, QHBoxLayout, QVBoxLayout
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout
 from qfluentwidgets import (
     CaptionLabel,
     FluentStyleSheet,
@@ -20,9 +20,10 @@ from qfluentwidgets import (
 
 from ..paths import user_plugins_dir
 from ..widgets.common import ask_confirm, make_button
+from ..widgets.surface import GlassDialog
 
 
-class AddPluginDialog(QDialog):
+class AddPluginDialog(GlassDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.saved_path: Path | None = None

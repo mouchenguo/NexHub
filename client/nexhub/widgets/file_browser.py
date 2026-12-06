@@ -6,16 +6,19 @@ from typing import Callable
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
     QHBoxLayout,
-    QTreeWidgetItem,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    CardWidget,
+    CheckBox,
     FluentIcon as FIF,
     FluentStyleSheet,
     InfoBar,
@@ -24,19 +27,88 @@ from qfluentwidgets import (
     ProgressBar,
     StrongBodyLabel,
     TitleLabel,
-    TreeWidget,
 )
 
-from ..file_utils import human_size, manifest_tree
+from ..file_utils import human_size
 from ..workers import DownloadWorker
-from .common import make_button, status_pill
-
-PATH_ROLE = Qt.ItemDataRole.UserRole
-SIZE_ROLE = Qt.ItemDataRole.UserRole + 1
-DIR_ROLE = Qt.ItemDataRole.UserRole + 2
+from .common import icon_widget, make_button, status_pill
+from .surface import GlassDialog
 
 
-class FileBrowserDialog(QDialog):
+class _ManifestRow(CardWidget):
+    activated = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setBorderRadius(8)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.selection_box: CheckBox | None = None
+        self.selection_rows: list[_ManifestRow] = [self]
+        self._drag_selecting = False
+        self._drag_value = True
+        self._drag_anchor = 0
+        self._drag_initial: list[bool] = [False]
+
+    def set_selection_box(self, box: CheckBox) -> None:
+        self.selection_box = box
+        box.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def _apply_selection_range(self, current: int) -> None:
+        low = min(self._drag_anchor, current)
+        high = max(self._drag_anchor, current)
+        for index, row in enumerate(self.selection_rows):
+            if row.selection_box is not None:
+                row.selection_box.setChecked(
+                    self._drag_value
+                    if low <= index <= high
+                    else self._drag_initial[index]
+                )
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.selection_box is not None
+            and event.position().x() <= 42
+        ):
+            self._drag_selecting = True
+            self._drag_initial = [
+                bool(row.selection_box and row.selection_box.isChecked())
+                for row in self.selection_rows
+            ]
+            self._drag_anchor = self.selection_rows.index(self)
+            self._drag_value = not self._drag_initial[self._drag_anchor]
+            self._apply_selection_range(self._drag_anchor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self._drag_selecting and event.buttons() & Qt.MouseButton.LeftButton:
+            target = QApplication.widgetAt(event.globalPosition().toPoint())
+            while target is not None and not isinstance(target, _ManifestRow):
+                target = target.parentWidget()
+            if target is not None:
+                try:
+                    current = self.selection_rows.index(target)
+                except ValueError:
+                    current = -1
+                if current >= 0:
+                    self._apply_selection_range(current)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self._drag_selecting:
+            self._drag_selecting = False
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.activated.emit()
+        super().mouseReleaseEvent(event)
+
+
+class FileBrowserDialog(GlassDialog):
     download_completed = pyqtSignal()
 
     def __init__(
@@ -56,6 +128,12 @@ class FileBrowserDialog(QDialog):
         self.manifest = manifest
         self._updating = False
         self._worker: DownloadWorker | None = None
+        self._folder = ""
+        self._back_stack: list[str] = []
+        self._forward_stack: list[str] = []
+        self._selected_paths: set[str] = set()
+        self._rows: list[_ManifestRow] = []
+        self._checks: list[tuple[str, str, CheckBox]] = []
         self._title = title
         self._subtitle = subtitle
         FluentStyleSheet.DIALOG.apply(self)
@@ -88,21 +166,34 @@ class FileBrowserDialog(QDialog):
         )
         layout.addLayout(header)
 
-        self.tree = TreeWidget()
-        self.tree.setHeaderLabels(["名称", "大小"])
-        self.tree.setColumnWidth(0, 620)
-        self.tree.setIndentation(18)
-        self.tree.setBorderVisible(False)
-        self.tree.itemChanged.connect(self._on_item_changed)
-        layout.addWidget(self.tree, 1)
+        self.path_host = QWidget()
+        self.path_layout = QHBoxLayout(self.path_host)
+        self.path_layout.setContentsMargins(0, 0, 0, 0)
+        self.path_layout.setSpacing(5)
+        layout.addWidget(self.path_host)
+
+        self.files_scroll = QScrollArea()
+        self.files_scroll.setWidgetResizable(True)
+        self.files_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.files_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.files_host = QWidget()
+        self.files_layout = QVBoxLayout(self.files_host)
+        self.files_layout.setContentsMargins(0, 2, 0, 2)
+        self.files_layout.setSpacing(6)
+        self.files_scroll.setWidget(self.files_host)
+        layout.addWidget(self.files_scroll, 1)
 
         selection_row = QHBoxLayout()
         selection_row.setSpacing(6)
-        self.select_all_button = make_button("全选", icon=FIF.ACCEPT)
-        self.select_all_button.clicked.connect(lambda: self._set_all(True))
+        self.select_all_box = CheckBox("全选")
+        self.select_all_box.setTristate(True)
+        self.select_all_box.stateChanged.connect(self._on_select_all_changed)
+        self.select_all_button = self.select_all_box
         self.clear_button = make_button("取消全选", icon=FIF.CANCEL)
         self.clear_button.clicked.connect(lambda: self._set_all(False))
-        selection_row.addWidget(self.select_all_button)
+        selection_row.addWidget(self.select_all_box)
         selection_row.addWidget(self.clear_button)
         selection_row.addStretch(1)
         self.selection_label = CaptionLabel("已选择 0 个文件 · 0 B")
@@ -142,121 +233,275 @@ class FileBrowserDialog(QDialog):
 
     # ------------------------------------------------------------------
     def _populate(self) -> None:
-        self.tree.clear()
-        root = manifest_tree(self.manifest.get("files", []))
-        root_name = self.manifest.get("name") or self._title
-        root_item = QTreeWidgetItem([root_name, human_size(root.get("size", 0))])
-        root_item.setData(0, DIR_ROLE, True)
-        root_item.setFlags(
-            root_item.flags()
-            | Qt.ItemFlag.ItemIsUserCheckable
-            | Qt.ItemFlag.ItemIsAutoTristate
+        self._render_folder()
+
+    def _manifest_files(self) -> list[dict]:
+        files = self.manifest.get("files", [])
+        return [item for item in files if isinstance(item, dict) and item.get("path")]
+
+    def _folder_files(self, folder: str) -> list[dict]:
+        if not folder:
+            return self._manifest_files()
+        prefix = folder + "/"
+        return [
+            item
+            for item in self._manifest_files()
+            if str(item["path"]).startswith(prefix)
+        ]
+
+    def _render_path(self) -> None:
+        while self.path_layout.count():
+            item = self.path_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        back_button = make_button(
+            "",
+            transparent=True,
+            icon=FIF.RETURN,
+            on_click=self._go_back,
+            tooltip="后退",
         )
-        self.tree.addTopLevelItem(root_item)
-        self._add_children(root_item, root)
-        root_item.setExpanded(True)
-        self.tree.headerItem().setTextAlignment(
-            1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        back_button.setEnabled(bool(self._back_stack))
+        self.path_layout.addWidget(back_button)
+        forward_button = make_button(
+            "",
+            transparent=True,
+            icon=FIF.CHEVRON_RIGHT_MED,
+            on_click=self._go_forward,
+            tooltip="前进",
         )
+        forward_button.setEnabled(bool(self._forward_stack))
+        self.path_layout.addWidget(forward_button)
+
+        crumbs = [("全部文件", "")]
+        accumulated = ""
+        for part in self._folder.split("/") if self._folder else []:
+            accumulated = f"{accumulated}/{part}" if accumulated else part
+            crumbs.append((part, accumulated))
+        for index, (label, path) in enumerate(crumbs):
+            if index:
+                self.path_layout.addWidget(CaptionLabel("/"))
+            if index == len(crumbs) - 1:
+                self.path_layout.addWidget(StrongBodyLabel(label))
+            else:
+                self.path_layout.addWidget(
+                    make_button(
+                        label,
+                        transparent=True,
+                        on_click=lambda _=None, value=path: self._open_folder(value),
+                    )
+                )
+        self.path_layout.addStretch(1)
+
+    def _open_folder(self, folder: str, remember: bool = True) -> None:
+        target = str(folder or "")
+        if target == self._folder:
+            return
+        if remember:
+            self._back_stack.append(self._folder)
+            self._forward_stack.clear()
+        self._folder = target
+        self._render_folder()
+
+    def _go_back(self) -> None:
+        if not self._back_stack:
+            return
+        self._forward_stack.append(self._folder)
+        self._folder = self._back_stack.pop()
+        self._render_folder()
+
+    def _go_forward(self) -> None:
+        if not self._forward_stack:
+            return
+        self._back_stack.append(self._folder)
+        self._folder = self._forward_stack.pop()
+        self._render_folder()
+
+    def _render_folder(self) -> None:
+        self._render_path()
+        while self.files_layout.count():
+            item = self.files_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        self._rows = []
+        self._checks = []
+
+        folders: dict[str, dict] = {}
+        files: list[dict] = []
+        for item in self._folder_files(self._folder):
+            relative = str(item["path"])
+            if self._folder:
+                relative = relative[len(self._folder) + 1 :]
+            parts = relative.split("/")
+            if len(parts) > 1:
+                child_path = (
+                    f"{self._folder}/{parts[0]}" if self._folder else parts[0]
+                )
+                folder = folders.setdefault(
+                    child_path,
+                    {"path": child_path, "name": parts[0], "count": 0, "size": 0},
+                )
+                folder["count"] += 1
+                folder["size"] += int(item.get("size") or 0)
+            else:
+                files.append({**item, "display_path": relative})
+
+        for folder in sorted(folders.values(), key=lambda value: value["name"].lower()):
+            row = self._make_row(
+                "folder",
+                folder["path"],
+                folder["name"],
+                f"{folder['count']} 个文件 · {human_size(folder['size'])}",
+                FIF.FOLDER,
+            )
+            row.activated.connect(
+                lambda data=folder: self._open_folder(str(data["path"]))
+            )
+            self.files_layout.addWidget(row)
+        for file in sorted(files, key=lambda value: value["display_path"].lower()):
+            path = str(file["path"])
+            row = self._make_row(
+                "file",
+                path,
+                str(file["display_path"]).rsplit("/", 1)[-1],
+                human_size(int(file.get("size") or 0)),
+                FIF.DOCUMENT,
+            )
+            self.files_layout.addWidget(row)
+        if not folders and not files:
+            self.files_layout.addWidget(CaptionLabel("此文件夹为空"))
+        self.files_layout.addStretch(1)
+
+        for row in self._rows:
+            row.selection_rows = self._rows
         self._update_summary()
 
-    def _add_children(self, parent_item: QTreeWidgetItem, node: dict) -> None:
-        for name in sorted(node.get("children", {})):
-            child = node["children"][name]
-            item = QTreeWidgetItem([name, human_size(child.get("size", 0))])
-            item.setData(0, DIR_ROLE, True)
-            item.setToolTip(0, name)
-            item.setFlags(
-                item.flags()
-                | Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsAutoTristate
+    def _make_row(
+        self,
+        kind: str,
+        path: str,
+        name: str,
+        meta: str,
+        icon: FIF,
+    ) -> _ManifestRow:
+        row = _ManifestRow()
+        row.setMinimumHeight(46)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(8, 4, 10, 4)
+        layout.setSpacing(10)
+        check = CheckBox()
+        check.setFixedWidth(22)
+        check.setTristate(kind == "folder")
+        check.setCheckState(self._path_check_state(kind, path))
+        check.stateChanged.connect(
+            lambda state, row_kind=kind, row_path=path: self._on_check_changed(
+                row_kind, row_path, state
             )
-            parent_item.addChild(item)
-            self._add_children(item, child)
-            item.setExpanded(True)
-        for file in sorted(node.get("files", []), key=lambda f: f["name"].lower()):
-            item = QTreeWidgetItem([file["name"], human_size(file.get("size", 0))])
-            item.setData(0, PATH_ROLE, file["path"])
-            item.setData(0, SIZE_ROLE, int(file.get("size") or 0))
-            item.setData(0, DIR_ROLE, False)
-            item.setToolTip(0, file["path"])
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.CheckState.Unchecked)
-            parent_item.addChild(item)
+        )
+        row.set_selection_box(check)
+        layout.addWidget(check)
+        icon_widget_ = icon_widget(icon, 20)
+        icon_widget_.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        layout.addWidget(icon_widget_)
+        name_label = StrongBodyLabel(name)
+        name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(name_label, 1)
+        meta_label = CaptionLabel(meta)
+        meta_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(meta_label)
+        self._rows.append(row)
+        self._checks.append((kind, path, check))
+        return row
 
-    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        if self._updating or column != 0:
+    def _path_check_state(self, kind: str, path: str) -> Qt.CheckState:
+        if kind == "file":
+            return (
+                Qt.CheckState.Checked
+                if path in self._selected_paths
+                else Qt.CheckState.Unchecked
+            )
+        files = self._folder_files(path)
+        selected = sum(
+            1 for item in files if str(item["path"]) in self._selected_paths
+        )
+        if files and selected == len(files):
+            return Qt.CheckState.Checked
+        if selected:
+            return Qt.CheckState.PartiallyChecked
+        return Qt.CheckState.Unchecked
+
+    def _on_check_changed(self, kind: str, path: str, state: int) -> None:
+        if self._updating:
             return
+        checked = state == Qt.CheckState.Checked.value
         self._updating = True
         try:
-            if item.data(0, DIR_ROLE):
-                state = item.checkState(0)
-                for child in self._iter_children(item):
-                    if child.checkState(0) != state:
-                        child.setCheckState(0, state)
-            self._refresh_parent_states(item)
+            if kind == "folder":
+                paths = {
+                    str(item["path"])
+                    for item in self._folder_files(path)
+                }
+            else:
+                paths = {path}
+            if checked:
+                self._selected_paths.update(paths)
+            else:
+                self._selected_paths.difference_update(paths)
         finally:
             self._updating = False
         self._update_summary()
 
-    @staticmethod
-    def _iter_children(item: QTreeWidgetItem):
-        for index in range(item.childCount()):
-            child = item.child(index)
-            yield child
-            yield from FileBrowserDialog._iter_children(child)
-
-    def _refresh_parent_states(self, item: QTreeWidgetItem) -> None:
-        parent = item.parent()
-        while parent:
-            checked = 0
-            partial = 0
-            for index in range(parent.childCount()):
-                state = parent.child(index).checkState(0)
-                if state == Qt.CheckState.Checked:
-                    checked += 1
-                elif state == Qt.CheckState.PartiallyChecked:
-                    partial += 1
-            if checked == parent.childCount():
-                parent.setCheckState(0, Qt.CheckState.Checked)
-            elif checked == 0 and partial == 0:
-                parent.setCheckState(0, Qt.CheckState.Unchecked)
-            else:
-                parent.setCheckState(0, Qt.CheckState.PartiallyChecked)
-            parent = parent.parent()
+    def _on_select_all_changed(self, _state: int) -> None:
+        if self._updating:
+            return
+        checked = self.select_all_box.checkState() != Qt.CheckState.Unchecked
+        self._set_all(checked)
 
     def _set_all(self, checked: bool) -> None:
-        root = self.tree.topLevelItem(0)
-        if not root:
-            return
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         self._updating = True
         try:
-            root.setCheckState(0, state)
-            for item in self._iter_children(root):
-                item.setCheckState(0, state)
+            if checked:
+                self._selected_paths = {
+                    str(item["path"]) for item in self._manifest_files()
+                }
+            else:
+                self._selected_paths.clear()
+            for kind, path, check in self._checks:
+                check.setChecked(checked)
+            self.select_all_box.setCheckState(
+                Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            )
         finally:
             self._updating = False
         self._update_summary()
 
     def _selected_files(self) -> list[dict]:
-        files: list[dict] = []
-        root = self.tree.topLevelItem(0)
-        if not root:
-            return files
-        for item in self._iter_children(root):
-            if item.data(0, DIR_ROLE):
-                continue
-            if item.checkState(0) == Qt.CheckState.Checked:
-                files.append(
-                    {
-                        "path": item.data(0, PATH_ROLE),
-                        "size": int(item.data(0, SIZE_ROLE) or 0),
-                    }
-                )
-        return files
+        return [
+            {"path": str(item["path"]), "size": int(item.get("size") or 0)}
+            for item in self._manifest_files()
+            if str(item["path"]) in self._selected_paths
+        ]
 
     def _update_summary(self) -> None:
+        self._updating = True
+        try:
+            for kind, path, check in self._checks:
+                check.setCheckState(self._path_check_state(kind, path))
+            total = len(self._manifest_files())
+            selected = len(self._selected_paths)
+            self.select_all_box.setCheckState(
+                Qt.CheckState.Checked
+                if total and selected == total
+                else Qt.CheckState.PartiallyChecked
+                if selected
+                else Qt.CheckState.Unchecked
+            )
+        finally:
+            self._updating = False
         files = self._selected_files()
         size = sum(item["size"] for item in files)
         self.selection_label.setText(f"已选择 {len(files)} 个文件 · {human_size(size)}")

@@ -17,9 +17,10 @@ from qfluentwidgets import (
 from ..services.plugin_install import PluginInstallWorker
 from ..services.plugin_market import MarketPlugin
 from ..widgets.common import make_button
+from ..widgets.surface import GlassDialog
 
 
-class PluginInstallDialog(QDialog):
+class PluginInstallDialog(GlassDialog):
     def __init__(
         self,
         ctx,

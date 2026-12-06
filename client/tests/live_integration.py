@@ -72,8 +72,12 @@ def main() -> int:
     env["NEXHUB_DB_PATH"] = str(SERVER_DATA / "live.db")
     env["NEXHUB_ADMIN_PASSWORD"] = "Admin@12345"
     env["NEXHUB_DEMO_PASSWORD"] = "demo1234"
+    env["NEXHUB_REGISTRATION_AUTO_APPROVE"] = "1"
     # 本测试没有真实 NPS，使用客户端提供的本地地址，避免调用 NPS API。
     env["NPS_AUTO_TUNNEL"] = "0"
+    env["NPS_DOMAIN"] = "127.0.0.1"
+    env["NPS_TUNNEL_PORT_START"] = str(local_port)
+    env["NPS_TUNNEL_PORT_END"] = str(local_port)
     server = subprocess.Popen(
         [
             sys.executable,
@@ -116,7 +120,7 @@ def main() -> int:
         config.save()
         check(bool(config.token), "客户端 API 登录")
 
-        registered = api.register("live_register", "live1234", "联调注册用户")
+        registered = api.register("live_register", "live123456", "联调注册用户")
         check(
             registered.get("status") == "approved"
             and registered.get("auto_approved") is True
@@ -131,7 +135,7 @@ def main() -> int:
             and profile.get("status") == "approved",
             "注册账号凭证可访问个人资料",
         )
-        nickname_login = api.login("联调注册用户", "live1234")
+        nickname_login = api.login("联调注册用户", "live123456")
         check(
             nickname_login.get("user", {}).get("username") == "live_register",
             "客户端使用中文昵称登录",
@@ -200,7 +204,7 @@ def main() -> int:
         check(len(manifest["files"]) == 2, "客户端获取 manifest")
 
         url = api.share_download_url(oss_share["id"], "nested/data.csv")
-        response = requests.get(
+        response = api.session.get(
             url, headers={"Authorization": f"Bearer {config.token}"}, timeout=20
         )
         check(response.status_code == 200 and b"a,b" in response.content, "客户端下载 OSS 文件")
@@ -208,7 +212,7 @@ def main() -> int:
         temp_share = shares.create_share(str(source), "temp", "temp integration")
         check(temp_share["storage_type"] == "temp" and embedded.running, "客户端发布临时穿透共享")
         url = api.share_download_url(temp_share["id"], "hello.txt")
-        response = requests.get(
+        response = api.session.get(
             url, headers={"Authorization": f"Bearer {config.token}"}, timeout=20
         )
         check(
@@ -220,7 +224,7 @@ def main() -> int:
             str(source / "hello.txt"), "temp", "single file integration"
         )
         url = api.share_download_url(single_share["id"], "hello.txt")
-        response = requests.get(
+        response = api.session.get(
             url, headers={"Authorization": f"Bearer {config.token}"}, timeout=20
         )
         check(

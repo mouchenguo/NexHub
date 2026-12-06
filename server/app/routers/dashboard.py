@@ -34,7 +34,7 @@ def dashboard(
     return {
         "active_shares": int(active["count"]) if active else 0,
         "oss_used": user_oss_used(user_id),
-        "oss_quota": quota_bytes(),
+        "oss_quota": quota_bytes(user_id),
         "total_downloads": int(totals["downloads"]) if totals else 0,
         "total_shared_bytes": int(totals["bytes"]) if totals else 0,
         "recent_activity": recent,

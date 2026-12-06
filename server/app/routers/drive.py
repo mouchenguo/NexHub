@@ -26,16 +26,19 @@ from ..config import settings
 from ..deps import ADMIN_COOKIE, _user_from_token, get_current_user, issue_token
 from ..drive_service import (
     delete_drive_file,
+    drive_browser,
     drive_file,
     drive_items,
+    open_drive_file_share,
     drive_prefix,
     register_drive_file,
+    resolve_drive_share_rows,
     share_drive_files,
 )
 from ..oss_service import oss_service
 from ..rate_limit import enforce_rate_limit
 from ..registration import status_error
-from ..schemas import DriveShareIn
+from ..schemas import DriveBulkShareIn, DriveShareIn
 from ..security import verify_password
 from ..templating import render
 
@@ -49,6 +52,20 @@ def _redirect(url: str, message: str = "", message_type: str = "success") -> Red
         separator = "&" if "?" in url else "?"
         url = f"{url}{separator}{urlencode({'msg': message, 'type': message_type})}"
     return RedirectResponse(url, status_code=303)
+
+
+def _folder_redirect(
+    folder: str, message: str = "", message_type: str = "success"
+) -> RedirectResponse:
+    url = "/drive"
+    if folder:
+        try:
+            folder = normalize_rel_path(folder)
+        except ValueError:
+            folder = ""
+        if folder:
+            url += "?" + urlencode({"folder": folder})
+    return _redirect(url, message, message_type)
 
 
 def _page_user(request: Request) -> dict | None:
@@ -80,7 +97,7 @@ def _upload_allowance(owner_id: int, relative_path: str) -> int:
     )
     replaced = int(existing["size"] or 0) if existing else 0
     user_remaining = max(
-        0, quota_bytes() - max(0, user_oss_used(int(owner_id)) - replaced)
+        0, quota_bytes(int(owner_id)) - max(0, user_oss_used(int(owner_id)) - replaced)
     )
     global_remaining = max(
         0, quota_bytes() - max(0, global_oss_used(active_only=True) - replaced)
@@ -96,7 +113,7 @@ def api_list(user: dict = Depends(get_current_user)):
         "items": drive_items(uid),
         "used": user_oss_used(uid),
         "drive_used": drive_used(uid),
-        "quota": quota_bytes(),
+        "quota": quota_bytes(uid),
     }
 
 
@@ -197,8 +214,30 @@ def api_share(
     row = drive_file(int(user["id"]), file_id)
     if not row:
         raise HTTPException(status_code=404, detail="网盘文件不存在")
+    return open_drive_file_share(
+        user, row, payload.name, payload.description, web_base(request)
+    )
+
+
+@router.post("/api/drive/share")
+def api_share_selection(
+    payload: DriveBulkShareIn,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    rows = resolve_drive_share_rows(
+        int(user["id"]),
+        payload.file_ids,
+        payload.folder_paths,
+    )
+    if not rows:
+        raise HTTPException(status_code=400, detail="请选择要共享的文件或文件夹")
     return share_drive_files(
-        user, [row], payload.name, payload.description, web_base(request)
+        user,
+        rows,
+        payload.name,
+        payload.description,
+        web_base(request),
     )
 
 
@@ -282,16 +321,21 @@ def drive_logout():
 
 
 @router.get("/drive", include_in_schema=False)
-def drive_page(request: Request, user: dict = Depends(_require_page_user)):
+def drive_page(
+    request: Request,
+    folder: str = Query(default="", max_length=1024),
+    user: dict = Depends(_require_page_user),
+):
     uid = int(user["id"])
+    browser = drive_browser(uid, folder)
     return render(
         request,
         "drive/index.html",
         {
             "user": user,
-            "items": drive_items(uid),
+            **browser,
             "used": used_bytes(uid),
-            "quota": quota_bytes(),
+            "quota": quota_bytes(uid),
             "message": request.query_params.get("msg", ""),
             "message_type": request.query_params.get("type", "success"),
         },
@@ -303,23 +347,28 @@ async def drive_upload_page(
     request: Request,
     files: list[UploadFile] = File(default=[]),
     target_path: str = Form(default=""),
+    current_folder: str = Form(default=""),
     user: dict = Depends(_require_page_user),
 ):
     uid = int(user["id"])
     if not files:
-        return _redirect("/drive", "请选择要上传的文件", "error")
+        return _folder_redirect(current_folder, "请选择要上传的文件", "error")
     if len(files) > MAX_WEB_FILES:
         for upload in files:
             await upload.close()
-        return _redirect("/drive", f"单次最多上传 {MAX_WEB_FILES} 个文件", "error")
+        return _folder_redirect(
+            current_folder, f"单次最多上传 {MAX_WEB_FILES} 个文件", "error"
+        )
 
     os.makedirs(settings.upload_temp_dir, exist_ok=True)
     stored = 0
     async with _DRIVE_UPLOAD_LOCK:
         for upload in files:
             raw_name = Path(upload.filename or "file.bin").name
-            folder = (target_path or "").strip().strip("/")
-            relative = normalize_rel_path(f"{folder}/{raw_name}" if folder else raw_name)
+            target_folder = (target_path or current_folder).strip().strip("/")
+            relative = normalize_rel_path(
+                f"{target_folder}/{raw_name}" if target_folder else raw_name
+            )
             allowance = _upload_allowance(uid, relative)
             fd, temp_name = tempfile.mkstemp(
                 dir=settings.upload_temp_dir, prefix="nexhub-drive-web-"
@@ -351,42 +400,76 @@ async def drive_upload_page(
                     pass
                 await upload.close()
     if not stored:
-        return _redirect("/drive", "上传失败，请稍后重试", "error")
-    return _redirect("/drive", f"已上传 {stored} 个文件到网盘")
+        return _folder_redirect(current_folder, "上传失败，请稍后重试", "error")
+    return _folder_redirect(
+        current_folder, f"已上传 {stored} 个文件到网盘"
+    )
 
 
 @router.post("/drive/share", include_in_schema=False)
 def drive_share_page(
     request: Request,
     file_ids: list[int] = Form(default=[]),
+    folder_paths: list[str] = Form(default=[]),
     name: str = Form(default=""),
     description: str = Form(default=""),
+    folder: str = Form(default=""),
     user: dict = Depends(_require_page_user),
 ):
-    rows = [drive_file(int(user["id"]), fid) for fid in file_ids]
-    rows = [row for row in rows if row]
+    rows = resolve_drive_share_rows(
+        int(user["id"]),
+        file_ids,
+        folder_paths,
+    )
     if not rows:
-        return _redirect("/drive", "请先勾选要共享的文件", "error")
+        return _folder_redirect(folder, "请先勾选要共享的文件", "error")
     try:
         payload = share_drive_files(
             user, rows, name, description, web_base(request)
         )
     except ValueError as exc:
-        return _redirect("/drive", str(exc), "error")
-    return _redirect("/drive", f"共享已创建：{payload['public_url']}")
+        return _folder_redirect(folder, str(exc), "error")
+    return _folder_redirect(folder, f"共享已创建：{payload['public_url']}")
+
+
+@router.post("/drive/share/open", include_in_schema=False)
+def drive_open_share_page(
+    request: Request,
+    file_id: int = Form(...),
+    folder: str = Form(default=""),
+    name: str = Form(default=""),
+    description: str = Form(default=""),
+    user: dict = Depends(_require_page_user),
+):
+    """Confirmed double-click action: save share details, then open the page."""
+    row = drive_file(int(user["id"]), int(file_id))
+    if not row:
+        return _folder_redirect(folder, "网盘文件不存在", "error")
+    try:
+        share = open_drive_file_share(
+            user,
+            row,
+            name or str(row["name"]),
+            description,
+            web_base(request),
+        )
+    except ValueError as exc:
+        return _folder_redirect(folder, str(exc), "error")
+    return RedirectResponse(str(share["public_url"]), status_code=303)
 
 
 @router.post("/drive/delete", include_in_schema=False)
 def drive_delete_page(
     request: Request,
     file_id: int = Form(...),
+    folder: str = Form(default=""),
     user: dict = Depends(_require_page_user),
 ):
     try:
         delete_drive_file(user, file_id, client_ip(request))
     except KeyError as exc:
-        return _redirect("/drive", str(exc), "error")
-    return _redirect("/drive", "文件已从网盘删除（相关共享已取消）")
+        return _folder_redirect(folder, str(exc), "error")
+    return _folder_redirect(folder, "文件已从网盘删除（相关共享已取消）")
 
 
 def used_bytes(user_id: int) -> int:

@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QDesktopServices
+from PyQt6.QtCore import QPoint, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QAction, QCloseEvent, QDesktopServices
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QDialog,
     QFileDialog,
     QHBoxLayout,
+    QMenu,
     QVBoxLayout,
     QWidget,
 )
@@ -26,30 +27,127 @@ from qfluentwidgets import (
     InfoBarPosition,
     LineEdit,
     ProgressBar,
+    ProgressRing,
     RadioButton,
     SearchLineEdit,
     SegmentedWidget,
     StrongBodyLabel,
     TitleLabel,
+    isDarkTheme,
 )
 
 from ..file_utils import OSS_LIMIT_BYTES, collect_manifest, human_size, relative_time
+from ..services.demo_store import DEMO_QUOTA
 from ..widgets.common import (
     Banner,
     EmptyState,
+    MiniMetricBox,
+    SegmentedStorageBar,
+    accent_icon_badge,
     ask_confirm,
     clear_layout,
+    icon_button,
     icon_widget,
     make_button,
     make_card,
     status_pill,
 )
-from ..widgets.info_popup import ClickableRow, ShareInfoPopup
+from ..widgets.file_browser import FileBrowserDialog
+from ..widgets.info_popup import ClickableCard, ShareInfoPopup
+from ..widgets.surface import GlassDialog, InsetSurface
 from ..workers import DriveUploadWorker, FunctionWorker, ShareCreateWorker
 from .base import BasePage
 
 
-class CreateShareDialog(QDialog):
+class _DriveExplorerRow(QWidget):
+    """Explorer 式网盘条目：双击打开，右键请求上下文菜单。"""
+
+    activated = pyqtSignal()
+    context_requested = pyqtSignal(QPoint)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.selection_box: CheckBox | None = None
+        self.selection_rows: list[_DriveExplorerRow] = [self]
+        self._drag_selecting = False
+        self._drag_value = True
+        self._drag_anchor = 0
+        self._drag_initial: list[bool] = [False]
+
+    def set_selection_box(self, box: CheckBox) -> None:
+        self.selection_box = box
+        box.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def _apply_drag_value(self, value: bool) -> None:
+        if self.selection_box is not None:
+            self.selection_box.setChecked(value)
+
+    def _apply_selection_range(self, current: int) -> None:
+        low = min(self._drag_anchor, current)
+        high = max(self._drag_anchor, current)
+        for index, row in enumerate(self.selection_rows):
+            if row.selection_box is None:
+                continue
+            row.selection_box.setChecked(
+                self._drag_value
+                if low <= index <= high
+                else self._drag_initial[index]
+            )
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.selection_box is not None
+            and event.position().x() <= 42
+        ):
+            self._drag_selecting = True
+            self._drag_initial = [
+                bool(row.selection_box and row.selection_box.isChecked())
+                for row in self.selection_rows
+            ]
+            self._drag_anchor = self.selection_rows.index(self)
+            self._drag_value = not self._drag_initial[self._drag_anchor]
+            self._apply_selection_range(self._drag_anchor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self._drag_selecting and event.buttons() & Qt.MouseButton.LeftButton:
+            target = QApplication.widgetAt(event.globalPosition().toPoint())
+            while target is not None and not isinstance(target, _DriveExplorerRow):
+                target = target.parentWidget()
+            if target is not None:
+                try:
+                    current = self.selection_rows.index(target)
+                except ValueError:
+                    current = -1
+                if current >= 0:
+                    self._apply_selection_range(current)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self._drag_selecting:
+            self._drag_selecting = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.activated.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self.context_requested.emit(event.globalPos())
+        event.accept()
+
+
+class CreateShareDialog(GlassDialog):
     share_created = pyqtSignal(dict)
 
     def __init__(self, ctx, parent: QWidget | None = None):
@@ -445,6 +543,144 @@ class CreateShareDialog(QDialog):
         super().closeEvent(event)
 
 
+class DriveFileShareDialog(GlassDialog):
+    """为网盘文件填写共享信息，确认后再创建共享页面。"""
+
+    share_created = pyqtSignal(dict)
+
+    def __init__(self, ctx, item: dict, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.item = dict(item)
+        self._worker: FunctionWorker | None = None
+        self._done = False
+        FluentStyleSheet.DIALOG.apply(self)
+        self.setWindowTitle("NexHub · 共享文件")
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        self.setMinimumWidth(680)
+        self._build()
+        self.adjustSize()
+
+    def _build(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        layout.addWidget(TitleLabel("共享文件"))
+        layout.addWidget(
+            BodyLabel("文件已保存在网盘，不会重复上传；填写信息后即可创建共享页面。")
+        )
+
+        source_card, source_layout = make_card(18, 10)
+        source_layout.addWidget(StrongBodyLabel("共享内容"))
+        path_row = QHBoxLayout()
+        path_row.setSpacing(8)
+        self.path_edit = LineEdit()
+        self.path_edit.setReadOnly(True)
+        self.path_edit.setText(
+            str(self.item.get("display_path") or self.item.get("path") or self.item.get("name") or "")
+        )
+        path_row.addWidget(self.path_edit, 1)
+        source_layout.addLayout(path_row)
+        source_layout.addWidget(
+            CaptionLabel(
+                f"{self.item.get('name', '文件')} · "
+                f"{human_size(int(self.item.get('size') or 0))}"
+            )
+        )
+        layout.addWidget(source_card)
+
+        layout.addWidget(StrongBodyLabel("存储方式"))
+        storage_card = CardWidget()
+        storage_card.setBorderRadius(10)
+        storage_layout = QHBoxLayout(storage_card)
+        storage_layout.setContentsMargins(14, 12, 14, 12)
+        storage_layout.setSpacing(10)
+        storage_layout.addWidget(icon_widget(FIF.CLOUD, 24))
+        storage_text = QVBoxLayout()
+        storage_text.setSpacing(3)
+        storage_text.addWidget(StrongBodyLabel("OSS 长期共享"))
+        storage_text.addWidget(
+            CaptionLabel(
+                "直接引用网盘中的 OSS 文件，共享长期有效，不会再次上传或额外占用空间。"
+            )
+        )
+        storage_layout.addLayout(storage_text, 1)
+        layout.addWidget(storage_card)
+
+        layout.addWidget(StrongBodyLabel("共享名称"))
+        self.name_edit = LineEdit()
+        self.name_edit.setPlaceholderText("共享名称")
+        self.name_edit.setText(str(self.item.get("name") or "网盘文件"))
+        layout.addWidget(self.name_edit)
+
+        self.description_edit = LineEdit()
+        self.description_edit.setPlaceholderText("共享说明（可选，将展示在共享广场）")
+        layout.addWidget(self.description_edit)
+
+        self.status_text = CaptionLabel("填写完成后点「开始共享」进入共享页面。")
+        self.status_text.setWordWrap(True)
+        layout.addWidget(self.status_text)
+        layout.addStretch(1)
+
+        footer = QHBoxLayout()
+        footer.addWidget(CaptionLabel("共享信息可随时取消或重新创建。"))
+        footer.addStretch(1)
+        self.cancel_button = make_button("取消", on_click=self.reject)
+        self.publish_button = make_button(
+            "开始共享", primary=True, icon=FIF.SHARE, on_click=self._publish
+        )
+        footer.addWidget(self.cancel_button)
+        footer.addWidget(self.publish_button)
+        layout.addLayout(footer)
+
+    def _publish(self) -> None:
+        if self._worker and self._worker.isRunning():
+            return
+        name = self.name_edit.text().strip() or str(self.item.get("name") or "网盘文件")
+        self._set_busy(True)
+        self.status_text.setText("正在创建共享页面...")
+        self._worker = FunctionWorker(
+            self.ctx.api.share_drive_file,
+            int(self.item.get("id") or 0),
+            name,
+            self.description_edit.text().strip(),
+            parent=self,
+        )
+        self._worker.succeeded.connect(self._on_created)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.start()
+
+    def _on_created(self, share: dict) -> None:
+        self._done = True
+        self.share_created.emit(share)
+        self.accept()
+
+    def _on_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.status_text.setText("创建共享失败，请重试。")
+        InfoBar.error(
+            "创建共享失败",
+            message,
+            parent=self,
+            position=InfoBarPosition.TOP,
+            duration=4200,
+        )
+
+    def _set_busy(self, busy: bool) -> None:
+        self.name_edit.setEnabled(not busy)
+        self.description_edit.setEnabled(not busy)
+        self.cancel_button.setEnabled(not busy)
+        self.publish_button.setEnabled(not busy)
+        self.publish_button.setText("正在创建..." if busy else "开始共享")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._worker and self._worker.isRunning():
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+
 class MySharesPage(BasePage):
     page_id = "my_shares"
     title = "我的网盘"
@@ -453,53 +689,70 @@ class MySharesPage(BasePage):
     def __init__(self, ctx, parent=None):
         self._shares: list[dict] = []
         self._drive: dict = {}
+        self._drive_folder = ""
+        self._drive_back_stack: list[str] = []
+        self._drive_forward_stack: list[str] = []
         self.compact = str(getattr(ctx.config, "drive_density", "comfortable")) == "compact"
         self._worker: FunctionWorker | None = None
         self._drive_worker: FunctionWorker | None = None
         self._upload_worker = None
         self._action_worker: FunctionWorker | None = None
+        self._share_browse_worker: FunctionWorker | None = None
+        self._drive_checks: list[tuple[str, dict, CheckBox]] = []
+        self._drive_rows: list[_DriveExplorerRow] = []
+        self._syncing_drive_select_all = False
         super().__init__(ctx, parent)
 
     def build(self) -> None:
-        toolbar, toolbar_layout = make_card(14, 8)
-        row = QHBoxLayout()
-        row.setSpacing(9)
-        self.search = SearchLineEdit()
-        self.search.setPlaceholderText("搜索共享名称或发布者...")
-        self.search.setFixedWidth(220)
-        self.search.textChanged.connect(self._render)
-        row.addWidget(self.search)
-
-        self.type_filter = ComboBox()
-        self.type_filter.addItems(["全部类型", "OSS 长期缓存", "临时穿透"])
-        self.type_filter.setFixedWidth(140)
-        row.addWidget(self.type_filter)
-
-        self.status_filter = ComboBox()
-        self.status_filter.addItems(["全部状态", "活跃", "已取消"])
-        self.status_filter.setFixedWidth(110)
-        row.addWidget(self.status_filter)
-        row.addStretch(1)
-        row.addWidget(
+        self.add_header_action(
             make_button("刷新", transparent=True, icon=FIF.SYNC, on_click=self.refresh)
         )
-        toolbar_layout.addLayout(row)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(9)
-        actions.addWidget(
+        # 1) 网盘使用情况与快捷操作卡片
+        usage_card, usage_layout = make_card(20, 14)
+        usage_head = QHBoxLayout()
+        usage_head.setSpacing(10)
+        usage_head.addWidget(accent_icon_badge(FIF.CLOUD, "#4f8cff", 36, 18))
+
+        usage_title_col = QVBoxLayout()
+        usage_title_col.setSpacing(1)
+        usage_title_row = QHBoxLayout()
+        usage_title_row.setSpacing(8)
+        usage_title_row.addWidget(StrongBodyLabel("网盘使用情况"))
+        self.drive_mode_pill = status_pill("演示配额预览", FIF.INFO)
+        usage_title_row.addWidget(self.drive_mode_pill)
+        usage_title_col.addLayout(usage_title_row)
+        self.drive_usage = CaptionLabel("正在载入网盘...")
+        usage_title_col.addWidget(self.drive_usage)
+        usage_head.addLayout(usage_title_col)
+        usage_head.addStretch(1)
+
+        usage_head.addWidget(
             make_button(
-                "上传文件至网盘",
+                "上传文件",
                 primary=True,
                 icon=FIF.UP,
                 on_click=self._upload_to_drive,
+                tooltip="选择一个或多个文件上传至当前网盘目录",
             )
         )
-        actions.addWidget(
-            make_button("共享文件", icon=FIF.SHARE, on_click=self._open_create)
+        usage_head.addWidget(
+            make_button(
+                "上传文件夹",
+                icon=FIF.FOLDER_ADD,
+                on_click=self._upload_folder_to_drive,
+                tooltip="选择文件夹并保留子目录结构上传至网盘",
+            )
         )
-        actions.addStretch(1)
-        actions.addWidget(
+        usage_head.addWidget(
+            make_button(
+                "共享本地文件",
+                icon=FIF.SHARE,
+                on_click=self._open_create,
+                tooltip="选择本机文件或文件夹发布新共享",
+            )
+        )
+        usage_head.addWidget(
             make_button(
                 "网页网盘",
                 transparent=True,
@@ -507,69 +760,194 @@ class MySharesPage(BasePage):
                 on_click=self._open_web_drive,
             )
         )
-        toolbar_layout.addLayout(actions)
-        self.content_layout.addWidget(toolbar)
+        usage_layout.addLayout(usage_head)
 
-        drive_card, drive_layout = make_card()
+        usage_body = QHBoxLayout()
+        usage_body.setSpacing(18)
+        self.drive_ring = ProgressRing(usage_card)
+        self.drive_ring.setFixedSize(78, 78)
+        self.drive_ring.setStrokeWidth(7)
+        self.drive_ring.setRange(0, 100)
+        self.drive_ring.setValue(0)
+        self.drive_ring.setTextVisible(True)
+        usage_body.addWidget(self.drive_ring)
+
+        usage_mid = QVBoxLayout()
+        usage_mid.setSpacing(7)
+        usage_numbers = QHBoxLayout()
+        self.drive_usage_main = StrongBodyLabel("已用 0 B / 配额 50.0 GB")
+        usage_numbers.addWidget(self.drive_usage_main)
+        usage_numbers.addStretch(1)
+        self.drive_remain_label = CaptionLabel("剩余可用 50.0 GB")
+        usage_numbers.addWidget(self.drive_remain_label)
+        usage_mid.addLayout(usage_numbers)
+
+        self.drive_bar = SegmentedStorageBar(usage_card)
+        usage_mid.addWidget(self.drive_bar)
+
+        legend_row = QHBoxLayout()
+        legend_row.setSpacing(14)
+        self.drive_direct_legend = CaptionLabel("● 网盘直存 0 B")
+        self.drive_cache_legend = CaptionLabel("● 共享缓存 0 B")
+        self.drive_upload_status = CaptionLabel("")
+        legend_row.addWidget(self.drive_direct_legend)
+        legend_row.addWidget(self.drive_cache_legend)
+        legend_row.addStretch(1)
+        legend_row.addWidget(self.drive_upload_status)
+        usage_mid.addLayout(legend_row)
+        usage_body.addLayout(usage_mid, 1)
+
+        metrics_row = QHBoxLayout()
+        metrics_row.setSpacing(10)
+        self.drive_files_metric = MiniMetricBox("网盘文件", "--")
+        self.drive_folders_metric = MiniMetricBox("文件夹", "--")
+        self.drive_shares_metric = MiniMetricBox("活跃共享", "0")
+        metrics_row.addWidget(self.drive_files_metric)
+        metrics_row.addWidget(self.drive_folders_metric)
+        metrics_row.addWidget(self.drive_shares_metric)
+        usage_body.addLayout(metrics_row)
+        usage_layout.addLayout(usage_body)
+        self.content_layout.addWidget(usage_card)
+
+        # 2) 网盘文件管理卡片
+        drive_card, drive_layout = make_card(20, 12)
         drive_header = QHBoxLayout()
-        drive_header.setSpacing(8)
-        drive_header.addWidget(StrongBodyLabel("网盘文件"))
-        drive_desc = CaptionLabel("存在服务器 OSS，可随时共享或删除")
-        drive_desc.setWordWrap(True)
-        drive_header.addWidget(drive_desc)
+        drive_header.setSpacing(10)
+        drive_header.addWidget(accent_icon_badge(FIF.FOLDER, "#10b981", 32, 16))
+        drive_title_col = QVBoxLayout()
+        drive_title_col.setSpacing(1)
+        drive_title_col.addWidget(StrongBodyLabel("网盘文件"))
+        drive_desc = CaptionLabel("支持文件夹浏览、搜索、批量共享与批量清理")
+        drive_desc.setWordWrap(False)
+        drive_title_col.addWidget(drive_desc)
+        drive_header.addLayout(drive_title_col)
+
+        self.drive_search = SearchLineEdit()
+        self.drive_search.setPlaceholderText("搜索网盘文件名或路径...")
+        self.drive_search.setFixedWidth(220)
+        self.drive_search.textChanged.connect(self._render_drive)
+        drive_header.addWidget(self.drive_search)
         drive_header.addStretch(1)
-        self.drive_usage = CaptionLabel("正在载入网盘...")
-        drive_header.addWidget(self.drive_usage)
+
+        self.drive_select_all = CheckBox("全选")
+        self.drive_select_all.setTristate(True)
+        self.drive_select_all.stateChanged.connect(self._on_drive_select_all)
+        drive_header.addWidget(self.drive_select_all)
+        self.drive_share_button = make_button(
+            "共享所选",
+            icon=FIF.SHARE,
+            on_click=self._share_drive_selection,
+            tooltip="直接共享当前勾选的文件或整个文件夹",
+        )
+        drive_header.addWidget(self.drive_share_button)
+        self.drive_delete_button = make_button(
+            "删除所选",
+            transparent=True,
+            icon=FIF.DELETE,
+            on_click=self._delete_drive_selection,
+            tooltip="删除当前勾选的文件（含文件夹内文件）",
+        )
+        drive_header.addWidget(self.drive_delete_button)
         drive_layout.addLayout(drive_header)
+
+        path_inset = InsetSurface(10, drive_card)
+        path_wrap = QHBoxLayout(path_inset)
+        path_wrap.setContentsMargins(10, 6, 10, 6)
+        path_wrap.setSpacing(6)
+        self.drive_path_host = QWidget()
+        self.drive_path_layout = QHBoxLayout(self.drive_path_host)
+        self.drive_path_layout.setContentsMargins(0, 0, 0, 0)
+        self.drive_path_layout.setSpacing(4)
+        path_wrap.addWidget(self.drive_path_host, 1)
+        path_wrap.addWidget(
+            icon_button(FIF.SYNC, tooltip="刷新网盘", on_click=self._load_drive)
+        )
+        drive_layout.addWidget(path_inset)
 
         self.drive_host = QWidget()
         self.drive_layout = QVBoxLayout(self.drive_host)
         self.drive_layout.setContentsMargins(0, 0, 0, 0)
-        self.drive_layout.setSpacing(4)
+        self.drive_layout.setSpacing(6)
         drive_layout.addWidget(self.drive_host)
         self.content_layout.addWidget(drive_card)
 
+        # 3) 我的共享列表卡片
+        shares_card, shares_layout = make_card(20, 12)
+        shares_head = QHBoxLayout()
+        shares_head.setSpacing(10)
+        shares_head.addWidget(accent_icon_badge(FIF.SHARE, "#8b5cf6", 32, 16))
+        shares_title_col = QVBoxLayout()
+        shares_title_col.setSpacing(1)
+        shares_title_col.addWidget(StrongBodyLabel("我的共享"))
         self.summary = CaptionLabel("正在载入共享...")
-        self.content_layout.addWidget(self.summary)
+        shares_title_col.addWidget(self.summary)
+        shares_head.addLayout(shares_title_col)
+        shares_head.addStretch(1)
+        shares_head.addWidget(CaptionLabel("排版"))
+        self.density_segment = SegmentedWidget()
+        self.density_segment.addItem("comfortable", "宽松卡片")
+        self.density_segment.addItem("compact", "紧凑列表")
+        self.density_segment.setFixedWidth(188)
+        self.density_segment.currentItemChanged.connect(self._on_density_segment)
+        shares_head.addWidget(self.density_segment)
+        shares_layout.addLayout(shares_head)
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(9)
+        self.search = SearchLineEdit()
+        self.search.setPlaceholderText("搜索共享名称...")
+        self.search.setFixedWidth(220)
+        self.search.textChanged.connect(self._render)
+        filter_row.addWidget(self.search)
+
+        self.type_filter = ComboBox()
+        self.type_filter.addItems(["全部类型", "OSS 长期缓存", "临时穿透"])
+        self.type_filter.setFixedWidth(140)
+        filter_row.addWidget(self.type_filter)
+
+        self.status_filter = ComboBox()
+        self.status_filter.addItems(["全部状态", "活跃", "已取消"])
+        self.status_filter.setFixedWidth(110)
+        filter_row.addWidget(self.status_filter)
+        filter_row.addStretch(1)
+        filter_row.addWidget(
+            make_button("新建共享", icon=FIF.ADD, on_click=self._open_create)
+        )
+        shares_layout.addLayout(filter_row)
 
         self.list_host = QWidget()
         self.list_layout = QVBoxLayout(self.list_host)
         self.list_layout.setContentsMargins(0, 0, 0, 0)
         self.list_layout.setSpacing(10)
-        self.content_layout.addWidget(self.list_host)
+        shares_layout.addWidget(self.list_host)
 
         self.empty = EmptyState(
             "还没有共享",
-            "在「上传文件至网盘」把文件存到云上，或用「共享文件」发布临时/长期共享。",
+            "在上方「上传文件」把文件存到云上，或点「新建共享」发布临时/长期共享。",
             FIF.SHARE,
             make_button(
-                "共享文件",
+                "新建共享",
                 primary=True,
                 icon=FIF.SHARE,
                 on_click=self._open_create,
             ),
         )
         self.empty.hide()
-        self.content_layout.addWidget(self.empty)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(8)
-        footer.addWidget(CaptionLabel("列表排版"))
-        self.density_segment = SegmentedWidget()
-        self.density_segment.addItem("comfortable", "宽松卡片")
-        self.density_segment.addItem("compact", "紧凑列表")
-        self.density_segment.setFixedWidth(196)
-        self.density_segment.currentItemChanged.connect(self._on_density_segment)
-        footer.addWidget(self.density_segment)
-        footer.addWidget(CaptionLabel("只影响我的网盘与共享广场，选择会记住"))
-        footer.addStretch(1)
-        self.content_layout.addLayout(footer)
+        shares_layout.addWidget(self.empty)
+        self.content_layout.addWidget(shares_card)
         self.content_layout.addStretch(1)
 
         self.type_filter.currentIndexChanged.connect(self._render)
         self.status_filter.currentIndexChanged.connect(self._render)
+        self.ctx.theme.theme_changed.connect(self._on_theme_changed)
         self._apply_density_layout()
         self._sync_density_segment()
+        self._update_drive_usage_card()
+
+    def _on_theme_changed(self, _theme: str) -> None:
+        self._update_drive_usage_card()
+        self._render_drive()
+        self._render()
 
     # ------------------------------------------------------------------
     def _on_density_segment(self, route_key: str) -> None:
@@ -615,8 +993,8 @@ class MySharesPage(BasePage):
         self._sync_density_from_config()
 
     def _apply_density_layout(self) -> None:
-        self.list_layout.setSpacing(2 if self.compact else 10)
-        self.drive_layout.setSpacing(2 if self.compact else 4)
+        self.list_layout.setSpacing(6 if self.compact else 10)
+        self.drive_layout.setSpacing(6 if self.compact else 8)
 
     # ------------------------------------------------------------------
     def refresh(self) -> None:
@@ -646,33 +1024,520 @@ class MySharesPage(BasePage):
         self._drive = payload if isinstance(payload, dict) else {}
         self._render_drive()
 
+    def _share_folder_name(self, folder_path: str) -> str:
+        parts = folder_path.split("/")
+        if len(parts) != 2 or parts[0] != "shared":
+            return parts[-1]
+        try:
+            share_id = int(parts[1].split("-", 1)[0])
+        except ValueError:
+            return f"共享 {parts[1]}"
+        for share in self._shares:
+            if int(share.get("id") or 0) == share_id:
+                return str(share.get("name") or f"共享 {share_id}")
+        return f"共享 {share_id}"
+
+    def _drive_view(self, items: list[dict]) -> tuple[list[dict], list[dict]]:
+        folders: dict[str, dict] = {}
+        files: list[dict] = []
+        current = self._drive_folder
+        for item in items:
+            path = str(item.get("path") or item.get("name") or "")
+            if current:
+                prefix = current + "/"
+                if not path.startswith(prefix):
+                    continue
+                relative = path[len(prefix) :]
+                parts = relative.split("/")
+                child_path = f"{current}/{parts[0]}" if len(parts) > 1 else ""
+            else:
+                relative = path
+                parts = relative.split("/")
+                if parts[0] == "shared" and len(parts) > 2:
+                    child_path = f"shared/{parts[1]}"
+                    relative = "/".join(parts[2:])
+                elif len(parts) > 1:
+                    child_path = parts[0]
+                else:
+                    child_path = ""
+            if child_path:
+                folder = folders.setdefault(
+                    child_path,
+                    {
+                        "path": child_path,
+                        "name": self._share_folder_name(child_path),
+                        "file_count": 0,
+                        "size": 0,
+                    },
+                )
+                folder["file_count"] += 1
+                folder["size"] += int(item.get("size") or 0)
+            else:
+                files.append({**item, "display_path": relative})
+        return (
+            sorted(folders.values(), key=lambda item: item["name"].lower()),
+            sorted(files, key=lambda item: item["name"].lower()),
+        )
+
+    def _render_drive_path(self) -> None:
+        clear_layout(self.drive_path_layout)
+        back_button = make_button(
+            "",
+            transparent=True,
+            icon=FIF.RETURN,
+            on_click=self._drive_back,
+            tooltip="后退",
+        )
+        back_button.setEnabled(bool(self._drive_back_stack))
+        self.drive_path_layout.addWidget(back_button)
+        forward_button = make_button(
+            "",
+            transparent=True,
+            icon=FIF.CHEVRON_RIGHT_MED,
+            on_click=self._drive_forward,
+            tooltip="前进",
+        )
+        forward_button.setEnabled(bool(self._drive_forward_stack))
+        self.drive_path_layout.addWidget(forward_button)
+        up_button = make_button(
+            "",
+            transparent=True,
+            icon=FIF.UP,
+            on_click=self._drive_go_up,
+            tooltip="返回上级文件夹",
+        )
+        up_button.setEnabled(bool(self._drive_folder))
+        self.drive_path_layout.addWidget(up_button)
+        crumbs = [("全部文件", "")]
+        if self._drive_folder:
+            if self._drive_folder.startswith("shared/"):
+                parts = self._drive_folder.split("/", 2)
+                share_path = "/".join(parts[:2])
+                crumbs.append((self._share_folder_name(share_path), share_path))
+                nested = parts[2] if len(parts) > 2 else ""
+                accumulated = share_path
+                if nested:
+                    for part in nested.split("/"):
+                        accumulated = f"{accumulated}/{part}"
+                        crumbs.append((part, accumulated))
+            else:
+                accumulated = ""
+                for part in self._drive_folder.split("/"):
+                    accumulated = f"{accumulated}/{part}" if accumulated else part
+                    crumbs.append((part, accumulated))
+        for index, (label, path) in enumerate(crumbs):
+            if index:
+                self.drive_path_layout.addWidget(CaptionLabel("/"))
+            if index == len(crumbs) - 1:
+                self.drive_path_layout.addWidget(StrongBodyLabel(label))
+            else:
+                self.drive_path_layout.addWidget(
+                    make_button(
+                        label,
+                        transparent=True,
+                        on_click=lambda _=None, value=path: self._open_drive_folder(
+                            value
+                        ),
+                    )
+                )
+        self.drive_path_layout.addStretch(1)
+
+    def _open_drive_folder(self, path: str, remember: bool = True) -> None:
+        target = str(path or "")
+        if target == self._drive_folder:
+            return
+        if remember:
+            self._drive_back_stack.append(self._drive_folder)
+            self._drive_forward_stack.clear()
+        self._drive_folder = target
+        self._render_drive()
+
+    def _drive_go_up(self) -> None:
+        if not self._drive_folder:
+            return
+        parts = self._drive_folder.split("/")
+        target = "/".join(parts[:-1])
+        if target == "shared":
+            target = ""
+        self._open_drive_folder(target)
+
+    def _drive_back(self) -> None:
+        if not self._drive_back_stack:
+            return
+        self._drive_forward_stack.append(self._drive_folder)
+        self._drive_folder = self._drive_back_stack.pop()
+        self._render_drive()
+
+    def _drive_forward(self) -> None:
+        if not self._drive_forward_stack:
+            return
+        self._drive_back_stack.append(self._drive_folder)
+        self._drive_folder = self._drive_forward_stack.pop()
+        self._render_drive()
+
+    def _show_drive_menu(self, kind: str, item: dict, position: QPoint) -> None:
+        menu = QMenu(self)
+        if kind == "folder":
+            open_action = QAction("打开", menu)
+            open_action.triggered.connect(
+                lambda _=None: self._open_drive_folder(str(item.get("path") or ""))
+            )
+            menu.addAction(open_action)
+            menu.addSeparator()
+            copy_action = QAction("复制文件夹路径", menu)
+            copy_action.triggered.connect(
+                lambda _=None: self._copy_drive_path(str(item.get("path") or ""))
+            )
+            menu.addAction(copy_action)
+        else:
+            share_action = QAction("共享", menu)
+            share_action.triggered.connect(
+                lambda _=None: self._open_drive_share_page(item)
+            )
+            menu.addAction(share_action)
+            delete_action = QAction("删除", menu)
+            delete_action.triggered.connect(
+                lambda _=None: self._delete_drive_item(item)
+            )
+            menu.addAction(delete_action)
+            menu.addSeparator()
+            copy_action = QAction("复制文件路径", menu)
+            copy_action.triggered.connect(
+                lambda _=None: self._copy_drive_path(
+                    str(item.get("display_path") or item.get("path") or "")
+                )
+            )
+            menu.addAction(copy_action)
+        menu.addSeparator()
+        refresh_action = QAction("刷新", menu)
+        refresh_action.triggered.connect(self._load_drive)
+        menu.addAction(refresh_action)
+        menu.exec(position)
+
+    def _copy_drive_path(self, path: str) -> None:
+        QApplication.clipboard().setText(path)
+        self.ctx.notify("路径已复制", "success")
+
+    def _on_drive_select_all(self, _state: int) -> None:
+        if self._syncing_drive_select_all:
+            return
+        value = self.drive_select_all.checkState() != Qt.CheckState.Unchecked
+        for _kind, _item, check in self._drive_checks:
+            check.setChecked(value)
+        self._sync_drive_select_all()
+
+    def _sync_drive_select_all(self) -> None:
+        if not hasattr(self, "drive_select_all"):
+            return
+        total = len(self._drive_checks)
+        checked = sum(1 for _kind, _item, box in self._drive_checks if box.isChecked())
+        state = (
+            Qt.CheckState.Checked
+            if total and checked == total
+            else Qt.CheckState.PartiallyChecked
+            if checked
+            else Qt.CheckState.Unchecked
+        )
+        self._syncing_drive_select_all = True
+        try:
+            self.drive_select_all.setCheckState(state)
+        finally:
+            self._syncing_drive_select_all = False
+
+    def _share_drive_selection(self) -> None:
+        selected = [
+            (kind, item)
+            for kind, item, check in self._drive_checks
+            if check.isChecked()
+        ]
+        if not selected:
+            self.ctx.notify("请先勾选文件或文件夹", "warning")
+            return
+        if self._action_worker and self._action_worker.isRunning():
+            return
+        file_ids = [
+            int(item.get("id") or 0)
+            for kind, item in selected
+            if kind == "file"
+        ]
+        folder_paths = [
+            str(item.get("path") or "")
+            for kind, item in selected
+            if kind == "folder"
+        ]
+        name = ""
+        if len(selected) == 1:
+            name = str(selected[0][1].get("name") or "")
+        self._action_worker = FunctionWorker(
+            self.ctx.api.share_drive_items,
+            file_ids,
+            folder_paths,
+            name,
+            "",
+            parent=self,
+        )
+        self._action_worker.succeeded.connect(self._on_drive_shared)
+        self._action_worker.failed.connect(
+            lambda message: self.ctx.notify(f"创建共享失败：{message}", "error")
+        )
+        self._action_worker.start()
+
+    def _update_drive_usage_card(self) -> None:
+        if not hasattr(self, "drive_ring"):
+            return
+        online = self.ctx.online
+        items = [item for item in (self._drive.get("items") or []) if isinstance(item, dict)]
+        used = int(self._drive.get("used") or 0)
+        drive_used = int(self._drive.get("drive_used") or 0)
+        quota = int(self._drive.get("quota") or 0) or DEMO_QUOTA
+        if not online:
+            used = sum(
+                int(s.get("total_size") or 0)
+                for s in self._shares
+                if s.get("storage_type") == "oss" and s.get("status") == "active"
+            )
+            drive_used = 0
+        cache_used = max(0, used - drive_used)
+        safe_quota = max(1, quota)
+        remaining = max(0, quota - used)
+        pct = min(100, int(round(used / safe_quota * 100))) if quota > 0 else 0
+
+        if online:
+            self.drive_mode_pill.setText("OSS 云端存储")
+            self.drive_mode_pill.setIcon(FIF.CLOUD)
+            self.drive_mode_pill.set_tone("accent")
+        else:
+            self.drive_mode_pill.setText("离线体验")
+            self.drive_mode_pill.setIcon(FIF.INFO)
+            self.drive_mode_pill.set_tone("")
+
+        ring_color = "#f85149" if pct >= 90 else "#d29922" if pct >= 75 else "#4f8cff"
+        self.drive_ring.setCustomBarColor(ring_color, ring_color)
+        self.drive_ring.setValue(pct)
+        self.drive_usage_main.setText(f"已用 {human_size(used)} / 配额 {human_size(quota)}")
+        self.drive_remain_label.setText(f"剩余可用 {human_size(remaining)}")
+        self.drive_bar.set_ratios(drive_used / safe_quota, cache_used / safe_quota)
+
+        dark = isDarkTheme()
+        self.drive_direct_legend.setText(f"● 网盘直存 {human_size(drive_used)}")
+        self.drive_direct_legend.setStyleSheet(f"color: {'#60a5fa' if dark else '#2563eb'};")
+        self.drive_cache_legend.setText(f"● 共享缓存 {human_size(cache_used)}")
+        self.drive_cache_legend.setStyleSheet(f"color: {'#3fb950' if dark else '#1a7f37'};")
+
+        top_folders, _ = self._drive_view(items)
+        active_shares = sum(1 for s in self._shares if s.get("status") == "active")
+        self.drive_files_metric.set_value(str(len(items)) if online else "--")
+        self.drive_folders_metric.set_value(str(len(top_folders)) if online else "--")
+        self.drive_shares_metric.set_value(str(active_shares))
+
+    def _delete_drive_selection(self) -> None:
+        if not self.ctx.online:
+            self.ctx.notify("离线体验模式不支持删除网盘文件", "warning")
+            return
+        selected = [
+            (kind, item)
+            for kind, item, check in self._drive_checks
+            if check.isChecked()
+        ]
+        if not selected:
+            self.ctx.notify("请先勾选要删除的文件或文件夹", "warning")
+            return
+        if self._action_worker and self._action_worker.isRunning():
+            return
+
+        items = [item for item in (self._drive.get("items") or []) if isinstance(item, dict)]
+        target_ids: list[int] = []
+        seen: set[int] = set()
+        for kind, obj in selected:
+            if kind == "file":
+                fid = int(obj.get("id") or 0)
+                if fid and fid not in seen:
+                    seen.add(fid)
+                    target_ids.append(fid)
+            else:
+                prefix = str(obj.get("path") or "").rstrip("/") + "/"
+                for row in items:
+                    path = str(row.get("path") or "")
+                    if path.startswith(prefix):
+                        fid = int(row.get("id") or 0)
+                        if fid and fid not in seen:
+                            seen.add(fid)
+                            target_ids.append(fid)
+
+        if not target_ids:
+            self.ctx.notify("所选条目下没有可删除的文件", "warning")
+            return
+        if not ask_confirm(
+            self,
+            "批量删除网盘文件",
+            f"确定永久删除已选中的 {len(target_ids)} 个网盘文件？\n引用这些文件的共享链接会被自动取消，此操作不可恢复。",
+        ):
+            return
+
+        def _batch_delete() -> int:
+            deleted = 0
+            for fid in target_ids:
+                self.ctx.api.delete_drive_file(fid)
+                deleted += 1
+            return deleted
+
+        self._action_worker = FunctionWorker(_batch_delete, parent=self)
+        self._action_worker.succeeded.connect(
+            lambda count: (
+                self.ctx.notify(f"已删除 {count} 个网盘文件", "success"),
+                self.refresh(),
+            )
+        )
+        self._action_worker.failed.connect(
+            lambda message: self.ctx.notify(f"批量删除失败：{message}", "error")
+        )
+        self._action_worker.start()
+
     def _render_drive(self) -> None:
         clear_layout(self.drive_layout)
+        self._drive_checks = []
+        self._drive_rows = []
+        self._sync_drive_select_all()
+        self._render_drive_path()
+        self._update_drive_usage_card()
+
         items = [item for item in (self._drive.get("items") or []) if isinstance(item, dict)]
         used = int(self._drive.get("used") or 0)
         quota = int(self._drive.get("quota") or 0)
-        self.drive_usage.setText(
-            f"{len(items)} 个文件 · 已用 {human_size(used)} / {human_size(quota)}"
+        query = self.drive_search.text().strip().lower() if hasattr(self, "drive_search") else ""
+
+        if query:
+            folders = []
+            files = [
+                {**item, "display_path": str(item.get("path") or item.get("name") or "")}
+                for item in items
+                if query in str(item.get("name") or "").lower()
+                or query in str(item.get("path") or "").lower()
+            ]
+        else:
+            folders, files = self._drive_view(items)
+
+        total_folders = sum(
+            1 for item in items if "/" in str(item.get("path") or "")
         )
-        if not items:
-            hint = CaptionLabel("网盘还是空的，点右上角「上传文件至网盘」开始。")
+        if not self.ctx.online:
+            self.drive_usage.setText("离线体验模式 · 登录后同步云端网盘")
+        elif query:
+            self.drive_usage.setText(f"搜索“{query}”匹配 {len(files)} 个文件")
+        elif total_folders and not self._drive_folder:
+            self.drive_usage.setText(
+                f"{len(folders)} 个文件夹 · {len(items)} 个文件 · "
+                f"已用 {human_size(used)} / {human_size(quota)}"
+            )
+        else:
+            self.drive_usage.setText(
+                f"{len(items)} 个文件 · 已用 {human_size(used)} / {human_size(quota)}"
+            )
+
+        if not folders and not files:
+            hint_text = (
+                "没有找到匹配的网盘文件。"
+                if query
+                else "此文件夹为空。"
+                if self._drive_folder
+                else "网盘还是空的，点上方「上传文件」或「上传文件夹」开始。"
+            )
+            hint = CaptionLabel(hint_text)
             hint.setWordWrap(True)
             self.drive_layout.addWidget(hint)
             return
-        margins = (0, 1, 0, 1) if self.compact else (0, 4, 0, 4)
-        spacing = 4 if self.compact else 10
-        for item in items[:200]:
-            row = QWidget()
+
+        margins = (8, 5, 10, 5) if self.compact else (12, 8, 12, 8)
+        spacing = 8 if self.compact else 12
+        row_height = 42 if self.compact else 54
+        for folder in folders[:200]:
+            row = _DriveExplorerRow()
+            row.setToolTip("双击打开文件夹；右键查看更多操作")
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.setMinimumHeight(row_height)
+            host_box = InsetSurface(10, self.drive_host) if not self.compact else row
+            if not self.compact:
+                wrap = QVBoxLayout(host_box)
+                wrap.setContentsMargins(0, 0, 0, 0)
+                wrap.addWidget(row)
             layout = QHBoxLayout(row)
             layout.setContentsMargins(*margins)
             layout.setSpacing(spacing)
+            check = CheckBox()
+            check.setFixedWidth(22)
+            layout.addWidget(check)
+            row.set_selection_box(check)
+            check.stateChanged.connect(lambda _state: self._sync_drive_select_all())
+            self._drive_checks.append(("folder", folder, check))
+            self._drive_rows.append(row)
+            folder_icon = (
+                accent_icon_badge(FIF.FOLDER, "#f59e0b", 32, 16)
+                if not self.compact
+                else icon_widget(FIF.FOLDER, 18)
+            )
+            folder_icon.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+            )
+            layout.addWidget(folder_icon)
+            name = StrongBodyLabel(str(folder.get("name") or "未命名文件夹"))
+            name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            layout.addWidget(name, 1)
+            summary = CaptionLabel(
+                f"{folder.get('file_count', 0)} 个文件 · "
+                f"{human_size(int(folder.get('size') or 0))}"
+            )
+            summary.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+            )
+            layout.addWidget(summary)
+            arrow = icon_widget(FIF.CHEVRON_RIGHT_MED, 16)
+            arrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            layout.addWidget(arrow)
+            row.activated.connect(
+                lambda data=folder: self._open_drive_folder(str(data["path"]))
+            )
+            row.context_requested.connect(
+                lambda point, data=folder: self._show_drive_menu("folder", data, point)
+            )
+            self.drive_layout.addWidget(host_box)
+
+        for item in files[:200]:
+            row = _DriveExplorerRow()
+            row.setToolTip("双击打开共享页面；右键查看更多操作")
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.setMinimumHeight(row_height)
+            host_box = InsetSurface(10, self.drive_host) if not self.compact else row
             if not self.compact:
-                layout.addWidget(icon_widget(FIF.DOCUMENT, 18))
-            name = CaptionLabel(str(item.get("name") or ""))
+                wrap = QVBoxLayout(host_box)
+                wrap.setContentsMargins(0, 0, 0, 0)
+                wrap.addWidget(row)
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(*margins)
+            layout.setSpacing(spacing)
+            check = CheckBox()
+            check.setFixedWidth(22)
+            layout.addWidget(check)
+            row.set_selection_box(check)
+            check.stateChanged.connect(lambda _state: self._sync_drive_select_all())
+            self._drive_checks.append(("file", item, check))
+            self._drive_rows.append(row)
+            if not self.compact:
+                file_icon = accent_icon_badge(FIF.DOCUMENT, "#4f8cff", 32, 16)
+                file_icon.setAttribute(
+                    Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+                )
+                layout.addWidget(file_icon)
+            display_label = str(item.get("display_path") or item.get("name") or "")
+            name = StrongBodyLabel(display_label) if not self.compact else CaptionLabel(display_label)
+            name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             name.setMinimumWidth(160 if self.compact else 220)
             layout.addWidget(name, 1)
-            layout.addWidget(CaptionLabel(human_size(int(item.get("size") or 0))))
-            layout.addWidget(CaptionLabel(relative_time(item.get("created_at"))))
+            size = CaptionLabel(human_size(int(item.get("size") or 0)))
+            size.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            layout.addWidget(size)
+            created = CaptionLabel(relative_time(item.get("created_at")))
+            created.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            layout.addWidget(created)
             share_button = make_button(
                 "共享",
                 transparent=True,
@@ -686,17 +1551,33 @@ class MySharesPage(BasePage):
                 on_click=lambda _=None, data=item: self._delete_drive_item(data),
             )
             if self.compact:
-                for button, hint in ((share_button, "共享这个文件"), (delete_button, "删除")):
-                    button.setText("")
-                    button.setToolTip(hint)
-                    button.setFixedSize(30, 26)
+                share_button.setText("共享")
+                share_button.setToolTip("共享这个文件")
+                share_button.setMinimumWidth(58)
+                share_button.setFixedHeight(30)
+                delete_button.setText("删除")
+                delete_button.setMinimumWidth(58)
+                delete_button.setFixedHeight(30)
+            layout.addSpacing(4)
             layout.addWidget(share_button)
             layout.addWidget(delete_button)
-            self.drive_layout.addWidget(row)
+            row.context_requested.connect(
+                lambda point, data=item: self._show_drive_menu("file", data, point)
+            )
+            row.activated.connect(
+                lambda data=item: self._open_drive_share_page(data)
+            )
+            self.drive_layout.addWidget(host_box)
+        for row in self._drive_rows:
+            row.selection_rows = self._drive_rows
+        self._sync_drive_select_all()
 
     def _upload_to_drive(self) -> None:
         if not self.ctx.online:
             self.ctx.notify("离线体验模式不支持上传网盘", "warning")
+            return
+        if self._upload_worker and self._upload_worker.isRunning():
+            self.ctx.notify("已有上传任务正在进行", "info")
             return
         paths, _ = QFileDialog.getOpenFileNames(self, "选择要上传到网盘的文件")
         if not paths:
@@ -704,27 +1585,74 @@ class MySharesPage(BasePage):
         files: list[tuple[str, str]] = []
         for raw in paths:
             path = Path(raw)
-            files.append((str(path), path.name))
+            relative = (
+                f"{self._drive_folder}/{path.name}"
+                if self._drive_folder
+                else path.name
+            )
+            files.append((str(path), relative))
+        self._start_drive_upload(files)
+
+    def _upload_folder_to_drive(self) -> None:
+        if not self.ctx.online:
+            self.ctx.notify("离线体验模式不支持上传网盘", "warning")
+            return
+        if self._upload_worker and self._upload_worker.isRunning():
+            self.ctx.notify("已有上传任务正在进行", "info")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "选择要上传到网盘的文件夹")
+        if not folder:
+            return
+        manifest = collect_manifest(folder)
+        raw_files = manifest.get("files") or []
+        if not raw_files:
+            self.ctx.notify("所选文件夹中没有可上传的文件", "warning")
+            return
+        root = Path(manifest["root"])
+        folder_name = str(manifest["name"] or root.name)
+        prefix = f"{self._drive_folder}/{folder_name}" if self._drive_folder else folder_name
+        files = [
+            (str(root / item["path"]), f"{prefix}/{item['path']}")
+            for item in raw_files
+        ]
+        self._start_drive_upload(files)
+
+    def _start_drive_upload(self, files: list[tuple[str, str]]) -> None:
         self._upload_worker = DriveUploadWorker(self.ctx.api, files, parent=self)
         self._upload_worker.progress_changed.connect(self._on_upload_progress)
         self._upload_worker.succeeded.connect(self._on_upload_done)
         self._upload_worker.failed.connect(self._on_upload_failed)
+        self.drive_upload_status.setText(f"准备上传 {len(files)} 个文件...")
         self.drive_usage.setText("正在上传到网盘...")
         self._upload_worker.start()
 
     def _on_upload_progress(self, percent: int, message: str) -> None:
+        self.drive_upload_status.setText(f"{message}（{percent}%）")
         self.drive_usage.setText(f"{message}（{percent}%）")
 
     def _on_upload_done(self, result: dict) -> None:
         count = int((result or {}).get("count") or 0)
+        self.drive_upload_status.setText("")
         self.ctx.notify(f"已上传 {count} 个文件到网盘", "success")
-        self._load_drive()
+        self.refresh()
 
     def _on_upload_failed(self, message: str) -> None:
+        self.drive_upload_status.setText("上传失败")
         self.drive_usage.setText("网盘上传失败")
         self.ctx.notify(f"上传网盘失败：{message}", "error")
 
     def _share_drive_item(self, item: dict) -> None:
+        self._publish_drive_item(item, open_page=False)
+
+    def _open_drive_share_page(self, item: dict) -> None:
+        dialog = DriveFileShareDialog(self.ctx, item, self)
+        dialog.share_created.connect(
+            lambda share: self._on_drive_shared(share, open_page=True)
+        )
+        dialog.exec()
+        self.refresh()
+
+    def _publish_drive_item(self, item: dict, *, open_page: bool) -> None:
         if self._action_worker and self._action_worker.isRunning():
             return
         self._action_worker = FunctionWorker(
@@ -734,14 +1662,21 @@ class MySharesPage(BasePage):
             "",
             parent=self,
         )
-        self._action_worker.succeeded.connect(self._on_drive_shared)
+        self._action_worker.succeeded.connect(
+            lambda share: self._on_drive_shared(share, open_page=open_page)
+        )
         self._action_worker.failed.connect(
             lambda message: self.ctx.notify(f"创建共享失败：{message}", "error")
         )
         self._action_worker.start()
 
-    def _on_drive_shared(self, share: dict) -> None:
+    def _on_drive_shared(self, share: dict, *, open_page: bool = False) -> None:
         link = self.ctx.shares.public_link(share)
+        if open_page and link:
+            QDesktopServices.openUrl(QUrl(link))
+            self.ctx.notify("已在浏览器中打开共享页面", "success")
+            self.refresh()
+            return
         QApplication.clipboard().setText(link)
         self.ctx.notify(
             f"共享已创建，链接已复制：{link}" if link else "共享已创建", "success"
@@ -749,7 +1684,11 @@ class MySharesPage(BasePage):
         self.refresh()
 
     def _delete_drive_item(self, item: dict) -> None:
-        if not ask_confirm(self, f"从网盘删除「{item.get('name', '')}」？引用它的共享会被取消。"):
+        if not ask_confirm(
+            self,
+            "删除网盘文件",
+            f"确定从网盘永久删除「{item.get('name', '')}」？\n引用它的共享会被自动取消。",
+        ):
             return
         if self._action_worker and self._action_worker.isRunning():
             return
@@ -775,7 +1714,9 @@ class MySharesPage(BasePage):
 
     def _on_loaded(self, shares: list[dict]) -> None:
         self._shares = shares
+        self._render_drive()
         self._render()
+        self._update_drive_usage_card()
 
     def _on_error(self, message: str) -> None:
         self.summary.setText(f"共享列表加载失败：{message}")
@@ -822,56 +1763,68 @@ class MySharesPage(BasePage):
             )
 
     def _row_compact(self, share: dict) -> QWidget:
-        """紧凑模式：单行显示，操作按钮改为图标按钮。"""
+        """紧凑模式：与网盘一致的卡片行和右侧操作区。"""
         is_oss = share.get("storage_type") == "oss"
         active = share.get("status") == "active"
-        frame = ClickableRow()
+        frame = ClickableCard()
+        frame.setMinimumHeight(54)
         row = QHBoxLayout(frame)
-        row.setContentsMargins(0, 1, 0, 1)
-        row.setSpacing(6)
-        row.addWidget(icon_widget(FIF.CLOUD if is_oss else FIF.SYNC, 16))
-        name = CaptionLabel(str(share.get("name") or "未命名共享"))
-        name.setMinimumWidth(180)
-        row.addWidget(name, 1)
-        row.addWidget(CaptionLabel("OSS" if is_oss else "临时"))
-        row.addWidget(CaptionLabel("活跃" if active else "已取消"))
-        row.addWidget(
-            CaptionLabel(
-                f"{share.get('file_count', 0)} 个 · {human_size(share.get('total_size', 0))}"
-                f" · {relative_time(share.get('created_at'))}"
-            )
+        row.setContentsMargins(12, 7, 10, 7)
+        row.setSpacing(10)
+        icon = icon_widget(FIF.CLOUD if is_oss else FIF.SYNC, 20)
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        row.addWidget(icon)
+
+        text_box = QVBoxLayout()
+        text_box.setSpacing(2)
+        name = StrongBodyLabel(str(share.get("name") or "未命名共享"))
+        name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        text_box.addWidget(name)
+        meta = CaptionLabel(
+            f"{'OSS' if is_oss else '临时'} · {'活跃' if active else '已取消'}"
+            f" · {share.get('file_count', 0)} 个文件"
+            f" · {human_size(share.get('total_size', 0))}"
         )
-        info_button = make_button("", transparent=True, icon=FIF.INFO)
-        info_button.setToolTip("查看介绍")
-        info_button.setFixedSize(30, 26)
-        row.addWidget(info_button)
+        meta.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        text_box.addWidget(meta)
+        row.addLayout(text_box, 1)
+
         copy_button = make_button(
-            "", transparent=True, icon=FIF.COPY, on_click=lambda: self._copy(share)
+            "复制", transparent=True, icon=FIF.COPY, on_click=lambda: self._copy(share)
         )
         copy_button.setToolTip("复制链接")
-        copy_button.setFixedSize(30, 26)
+        copy_button.setMinimumWidth(58)
+        copy_button.setFixedHeight(30)
         if not self.ctx.shares.public_link(share):
             copy_button.setEnabled(False)
             copy_button.setToolTip("离线体验模式不生成公网链接")
         row.addWidget(copy_button)
         if active:
             cancel_button = make_button(
-                "", transparent=True, icon=FIF.CANCEL, on_click=lambda: self._cancel(share)
+                "取消", transparent=True, icon=FIF.CANCEL, on_click=lambda: self._cancel(share)
             )
             cancel_button.setToolTip("取消共享")
-            cancel_button.setFixedSize(30, 26)
+            cancel_button.setMinimumWidth(58)
+            cancel_button.setFixedHeight(30)
             row.addWidget(cancel_button)
         delete_button = make_button(
-            "", transparent=True, icon=FIF.DELETE, on_click=lambda: self._delete(share)
+            "删除", transparent=True, icon=FIF.DELETE, on_click=lambda: self._delete(share)
         )
         delete_button.setToolTip("删除共享")
-        delete_button.setFixedSize(30, 26)
+        delete_button.setMinimumWidth(58)
+        delete_button.setFixedHeight(30)
         row.addWidget(delete_button)
-        info_button.clicked.connect(lambda: self._show_info(share, info_button))
-        frame.clicked.connect(lambda: self._show_info(share, frame))
+        frame.point_clicked.connect(
+            lambda position: self._show_info(
+                share,
+                frame,
+                position=position,
+            )
+        )
+        frame.double_clicked.connect(lambda: self._browse_share(share))
         return frame
 
-    def _show_info(self, share: dict, anchor: QWidget) -> None:
+    def _show_info(self, share: dict, anchor: QWidget, *, position=None) -> None:
         if getattr(self, "_info_popup", None) is None:
             self._info_popup = ShareInfoPopup(self)
         self._info_popup.show_for(
@@ -879,14 +1832,57 @@ class MySharesPage(BasePage):
             anchor,
             on_copy=lambda: self._copy(share),
             public_link=self.ctx.shares.public_link(share),
+            position=position,
         )
 
+    def _browse_share(self, share: dict) -> None:
+        if self._share_browse_worker and self._share_browse_worker.isRunning():
+            self.ctx.notify("正在加载其他共享，请稍候", "warning")
+            return
+        self.ctx.notify("正在加载共享文件...", "info")
+        self._share_browse_worker = FunctionWorker(
+            self.ctx.shares.manifest,
+            share,
+            parent=self,
+        )
+        self._share_browse_worker.succeeded.connect(
+            lambda manifest: self._open_share_browser(share, manifest)
+        )
+        self._share_browse_worker.failed.connect(
+            lambda message: self.ctx.notify(f"无法打开共享：{message}", "error")
+        )
+        self._share_browse_worker.start()
+
+    def _open_share_browser(self, share: dict, manifest: dict) -> None:
+        dialog = FileBrowserDialog(
+            self.ctx,
+            title=share.get("name", "共享文件"),
+            subtitle=f"发布者 {share.get('owner', '未知用户')} · token 鉴权访问",
+            manifest=manifest,
+            job_factory=lambda files: self.ctx.shares.build_download_jobs(share, files),
+            storage_label="OSS 长期缓存"
+            if share.get("storage_type") == "oss"
+            else "临时穿透",
+            parent=self,
+        )
+        dialog.exec()
+
     def _row(self, share: dict) -> QWidget:
-        frame, layout = make_card(18, 8)
+        frame = InsetSurface(12, self.list_host)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(12)
         is_oss = share.get("storage_type") == "oss"
-        row.addWidget(icon_widget(FIF.CLOUD if is_oss else FIF.SYNC, 28))
+        row.addWidget(
+            accent_icon_badge(
+                FIF.CLOUD if is_oss else FIF.SYNC,
+                "#4f8cff" if is_oss else "#10b981",
+                38,
+                19,
+            )
+        )
 
         info = QVBoxLayout()
         info.setSpacing(3)
@@ -895,12 +1891,17 @@ class MySharesPage(BasePage):
         title_row.addWidget(StrongBodyLabel(share.get("name", "未命名共享")))
         active = share.get("status") == "active"
         title_row.addWidget(
-            status_pill("活跃" if active else "已取消", FIF.ACCEPT if active else FIF.CANCEL)
+            status_pill(
+                "活跃" if active else "已取消",
+                FIF.ACCEPT if active else FIF.CANCEL,
+                tone="success" if active else "",
+            )
         )
         title_row.addWidget(
             status_pill(
                 "OSS 长期" if is_oss else "临时穿透",
                 FIF.CLOUD if is_oss else FIF.SYNC,
+                tone="accent" if is_oss else "warning",
             )
         )
         title_row.addStretch(1)

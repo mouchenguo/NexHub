@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "NexHub"
-VERSION = "0.1.8"
+VERSION = "0.1.9-beta"
 CLIENT_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = CLIENT_ROOT.parent
 
@@ -42,6 +42,10 @@ def app_data_dir() -> Path:
 
 def config_path() -> Path:
     return app_data_dir() / "config.json"
+
+
+def remembered_avatar_path() -> Path:
+    return app_data_dir() / "remembered_avatar.png"
 
 
 def demo_dir() -> Path:

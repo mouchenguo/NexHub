@@ -128,11 +128,12 @@ def cleanup_oss_capacity(
 
     Returns False when the caller or the global quota still lacks space.
     """
-    quota = quota_bytes()
+    user_quota = quota_bytes(int(owner_id))
+    global_quota = quota_bytes()
     if (
         needed_bytes < 0
-        or user_oss_used(int(owner_id)) + needed_bytes > quota
-        or global_oss_used(active_only=True) + needed_bytes > quota
+        or user_oss_used(int(owner_id)) + needed_bytes > user_quota
+        or global_oss_used(active_only=True) + needed_bytes > global_quota
     ):
         candidates = db.query_all(
             SHARE_SELECT
@@ -143,14 +144,14 @@ def cleanup_oss_capacity(
         )
         for candidate in candidates:
             if (
-                user_oss_used(int(owner_id)) + needed_bytes <= quota
-                and global_oss_used(active_only=True) + needed_bytes <= quota
+                user_oss_used(int(owner_id)) + needed_bytes <= user_quota
+                and global_oss_used(active_only=True) + needed_bytes <= global_quota
             ):
                 break
             remove_share(candidate, actor_id, ip, automatic=True)
 
     used = global_oss_used(active_only=True)
     return (
-        user_oss_used(int(owner_id)) + needed_bytes <= quota
-        and used + needed_bytes <= quota
+        user_oss_used(int(owner_id)) + needed_bytes <= user_quota
+        and used + needed_bytes <= global_quota
     )

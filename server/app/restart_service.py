@@ -87,8 +87,8 @@ def launch_command() -> list[str]:
     raw = os.environ.get(RESTART_ENV, "").strip()
     if raw:
         return shlex.split(raw, posix=os.name != "nt")
-    host = _arg("--host", "NEXHUB_HOST", "0.0.0.0")
-    port = _arg("--port", "NEXHUB_PORT", "8000")
+    host = _arg("--host", "NEXHUB_HOST", "127.0.0.1")
+    port = _arg("--port", "NEXHUB_PORT", "18000")
     run_py = settings.base_dir / "run.py"
     if run_py.is_file():
         return [sys.executable, str(run_py), "--host", host, "--port", port]

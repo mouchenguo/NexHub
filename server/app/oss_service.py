@@ -23,6 +23,8 @@ except ImportError:  # pragma: no cover
 NETWORK_PUBLIC = "public"
 NETWORK_INTERNAL = "internal"
 NETWORK_LABELS = {NETWORK_PUBLIC: "公网", NETWORK_INTERNAL: "内网"}
+COPY_SINGLE_LIMIT = 1024 ** 3
+COPY_PART_SIZE = 512 * 1024 ** 2
 
 
 def _normalize_endpoint(value: str) -> str:
@@ -209,6 +211,71 @@ class OssService:
             except Exception:
                 return False
         return (self.local_root / key).is_file()
+
+    def object_size(self, key: str) -> int | None:
+        if self.remote:
+            try:
+                return int(self.bucket.head_object(key).content_length)
+            except Exception:
+                return None
+        target = self.local_root / key
+        return target.stat().st_size if target.is_file() else None
+
+    def copy_object(self, source_key: str, target_key: str) -> int:
+        """在 OSS 内复制对象；目标已存在且大小相同时直接复用。"""
+        source_size = self.object_size(source_key)
+        if source_size is None:
+            raise FileNotFoundError("OSS 源文件不存在")
+        if source_key == target_key:
+            return source_size
+        if self.object_size(target_key) == source_size:
+            return source_size
+
+        if not self.remote:
+            with self._lock:
+                source = self.local_root / source_key
+                target = self.local_root / target_key
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                return target.stat().st_size
+
+        if source_size < COPY_SINGLE_LIMIT:
+            self.bucket.copy_object(
+                self.bucket.bucket_name,
+                source_key,
+                target_key,
+            )
+        else:
+            upload_id = self.bucket.init_multipart_upload(target_key).upload_id
+            try:
+                parts = []
+                start = 0
+                part_number = 1
+                while start < source_size:
+                    end = min(start + COPY_PART_SIZE, source_size) - 1
+                    result = self.bucket.upload_part_copy(
+                        self.bucket.bucket_name,
+                        source_key,
+                        (start, end),
+                        target_key,
+                        upload_id,
+                        part_number,
+                    )
+                    parts.append(oss2.models.PartInfo(part_number, result.etag))
+                    start = end + 1
+                    part_number += 1
+                self.bucket.complete_multipart_upload(target_key, upload_id, parts)
+            except Exception:
+                try:
+                    self.bucket.abort_multipart_upload(target_key, upload_id)
+                except Exception:
+                    pass
+                raise
+
+        copied_size = self.object_size(target_key)
+        if copied_size != source_size:
+            raise OSError("OSS 复制后的文件大小不一致")
+        return source_size
 
     def delete_prefix(self, share_token: str) -> int:
         prefix = f"{settings.oss_prefix}/{share_token}/"

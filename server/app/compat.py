@@ -22,6 +22,7 @@ FEATURES = (
     "auto_tunnel",
     "server_update_check",
     "profile_update",
+    "admin_manage",
 )
 
 

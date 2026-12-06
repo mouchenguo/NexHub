@@ -23,9 +23,10 @@ from ..services.update_service import (
 )
 from ..widgets.common import make_button
 from ..workers import FunctionWorker
+from ..widgets.surface import GlassDialog
 
 
-class UpdateDialog(QDialog):
+class UpdateDialog(GlassDialog):
     """询问用户是否自动下载、替换并重启客户端。"""
 
     def __init__(self, ctx, info: UpdateInfo, parent: QWidget | None = None):

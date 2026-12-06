@@ -93,9 +93,10 @@ pages = order_reg.page_ids()
 check(
     pages.index(plugin_page_id("p1")) > pages.index("plugin_market")
     and pages.index(plugin_page_id("p2")) < pages.index("dashboard")
-    and pages[-1] == "settings",
-    f"插件选项卡位于插件广场之后、仪表盘/设置之前：{pages}",
+    and pages[-1] == "dashboard",
+    f"插件选项卡位于插件广场之后、服务器管理之前：{pages}",
 )
+check("settings" not in order_reg.page_ids(), "设置入口已合并到用户卡片，不占用侧栏选项卡")
 
 # ---------------------------------------------------------------- 6) 悬空插件清理
 stale = make_config({"workspace_loaded_plugins": ["ghost"], "active_plugins": ["ghost"]})

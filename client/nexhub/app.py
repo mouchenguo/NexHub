@@ -1,7 +1,7 @@
 """NexHub Fluent 主窗口。"""
 from __future__ import annotations
 
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QEvent, QPointF, QTimer, Qt
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -25,10 +25,11 @@ from qfluentwidgets import (
     InfoBar,
     InfoBarPosition,
     NavigationItemPosition,
+    isDarkTheme,
 )
 
 from .context import AppContext
-from .paths import VERSION, resource_path
+from .paths import VERSION, remembered_avatar_path, resource_path
 from .views.account import ChangeNicknameDialog, ChangePasswordDialog
 from .views.account_panel import AccountPanel
 from .views.dashboard import DashboardPage
@@ -37,10 +38,17 @@ from .views.my_shares import MySharesPage
 from .views.plugin_market import PluginMarketPage
 from .views.plugin_workspace import PluginWorkspacePage
 from .views.rdp import RdpPage
-from .views.settings import SettingsPage
+from .views.settings import SettingsCenter
 from .views.square import SquarePage
 from .views.workspace_manager import WorkspaceManagerDialog
-from .widgets.common import ask_confirm
+from .widgets.common import ask_confirm, build_default_avatar
+from .widgets.surface import (
+    apply_window_surface,
+    connect_surface_changed,
+    current_surface_mode,
+    paint_ambient_backdrop,
+    set_global_surface_mode,
+)
 from .workers import FunctionWorker
 from .workspace import (
     BOTTOM_PAGE_IDS,
@@ -59,7 +67,6 @@ PAGE_FACTORIES = {
     "rdp": RdpPage,
     "plugin_market": PluginMarketPage,
     "dashboard": DashboardPage,
-    "settings": SettingsPage,
 }
 
 INFO_METHODS = {
@@ -114,6 +121,7 @@ class MainWindow(FluentWindow):
         self._avatar_worker = None
         self._avatar_upload_worker = None
         self._avatar_reload_pending = False
+        self._avatar_pixmap: QPixmap | None = None
         self._allow_close = False
         self._tray_notified = False
         self._startup_update_checked = False
@@ -123,12 +131,16 @@ class MainWindow(FluentWindow):
         self._build_window()
         self._build_workspace()
         self.account_panel = AccountPanel(self.ctx, self)
-        self.account_panel.avatar_requested.connect(self._choose_avatar)
-        self.account_panel.nickname_requested.connect(self._change_nickname)
-        self.account_panel.password_requested.connect(self._change_password)
+        self.settings_center = SettingsCenter(self.ctx, self)
+        self.account_panel.settings_requested.connect(lambda: self.open_settings("general"))
+        self.settings_center.avatar_requested.connect(self._choose_avatar)
+        self.settings_center.nickname_requested.connect(self._change_nickname)
+        self.settings_center.password_requested.connect(self._change_password)
         self.ctx.connection_changed.connect(self._on_connection_changed)
         self.ctx.profile_changed.connect(self._on_profile_changed)
         self.ctx.workspace_changed.connect(self._sync_navigation)
+        self.ctx.theme.theme_changed.connect(self._sync_window_surface)
+        connect_surface_changed(self._sync_window_surface)
         self._setup_tray()
         QTimer.singleShot(450, self._restore_active_plugins)
         QTimer.singleShot(1600, self._check_updates_on_startup)
@@ -150,10 +162,12 @@ class MainWindow(FluentWindow):
         self.setWindowTitle("NexHub · 文件共享与远程主机")
         self.setWindowIcon(build_app_icon())
 
-        # 纯色 Fluent 背景，保证 Win10/Win11 与截图效果一致；
-        # 如需 Windows 11 Mica，可改为 setMicaEffectEnabled(True)。
+        # 纯色或液态玻璃底景，保证 Win10/Win11 与截图效果一致；
         self.setMicaEffectEnabled(False)
-        self.setCustomBackgroundColor(QColor("#f3f6fb"), QColor("#1f1f1f"))
+        self.setCustomBackgroundColor(QColor("#f3f6fb"), QColor("#181b20"))
+        mode = getattr(self.ctx.config, "surface_mode", "liquid_glass")
+        set_global_surface_mode(mode)
+        apply_window_surface(self, mode)
 
         nav = self.navigationInterface
         nav.setExpandWidth(232)
@@ -162,6 +176,8 @@ class MainWindow(FluentWindow):
         nav.setReturnButtonVisible(False)
         nav.setMenuButtonVisible(True)
         nav.addItemHeader("工作空间")
+        nav.installEventFilter(self)
+        nav.displayModeChanged.connect(self.update)
 
     def _restore_active_plugins(self) -> None:
         """恢复上次在运行、且仍在工作空间中的插件；只在后台启动。"""
@@ -212,7 +228,8 @@ class MainWindow(FluentWindow):
             position=NavigationItemPosition.BOTTOM,
             aboveMenuButton=True,
         )
-        self.user_card.setToolTip("点击打开账户面板")
+        self.user_card.setToolTip("点击打开账户与全部设置")
+        self._set_default_avatar()
         QTimer.singleShot(250, self._load_user_avatar)
         self._sync_navigation()
 
@@ -231,10 +248,17 @@ class MainWindow(FluentWindow):
         return spec.title if spec else page_id
 
     def _page_position(self, page_id: str):
-        """设置固定在底部（头像上方），其余放在顶部导航组。"""
+        """只把首页固定在顶部，业务页进入可滚动区，设置保留在底部。
+
+        qfluentwidgets 的 TOP 区不参与滚动。若把全部页面都放进 TOP，
+        页面或插件稍多时会把 bottomLayout 挤出窗口，设置和用户卡片
+        因而看起来“消失”。SCROLL 区会主动收缩并为底部预留空间。
+        """
         if page_id in BOTTOM_PAGE_IDS:
             return NavigationItemPosition.BOTTOM
-        return NavigationItemPosition.TOP
+        if page_id == "home":
+            return NavigationItemPosition.TOP
+        return NavigationItemPosition.SCROLL
 
     def _create_page(self, page_id: str):
         if is_plugin_page(page_id):
@@ -294,18 +318,28 @@ class MainWindow(FluentWindow):
         current = self.stackedWidget.currentWidget()
         current_id = current.objectName() if current is not None else ""
         if current is not None and current_id not in desired:
-            home = self._pages.get("home") or self._ensure_page("home")
-            if home is not None and home is not current:
-                self.switchTo(home)
-                current = home
+            self.stackedWidget.setCurrentWidget(self._placeholder)
+            current = None
 
+        panel_items = getattr(getattr(nav, "panel", None), "items", {}) or {}
         for page_id in list(self._nav_mounted):
+            nav_entry = panel_items.get(page_id)
+            nav_item = getattr(nav_entry, "widget", None)
+            if nav_item is not None:
+                nav_item.hide()
+                nav_item.setParent(None)
             page = self._pages.get(page_id)
             if page is not None:
                 self.removeInterface(page, isDelete=False)
             else:
                 nav.removeWidget(page_id)
             self._nav_mounted.discard(page_id)
+
+        add_entry = panel_items.get(ADD_TAB_ROUTE)
+        add_btn = getattr(add_entry, "widget", None)
+        if add_btn is not None:
+            add_btn.hide()
+            add_btn.setParent(None)
         nav.removeWidget(ADD_TAB_ROUTE)
 
         for page_id in desired:
@@ -316,9 +350,12 @@ class MainWindow(FluentWindow):
             FIF.ADD,
             "添加选项卡",
             onClick=self.open_workspace_manager,
-            position=NavigationItemPosition.TOP,
+            position=NavigationItemPosition.SCROLL,
         )
         self._place_bottom_pages()
+        # 页面可能在后台重建；布局稳定后再强制刷新一次底部区域，
+        # 保证设置与用户卡片不会停留在 qfluentwidgets 的旧几何位置。
+        QTimer.singleShot(0, self._refresh_navigation_footer)
 
         if current is not None and self.stackedWidget.indexOf(current) >= 0:
             self.switchTo(current)
@@ -359,6 +396,24 @@ class MainWindow(FluentWindow):
             layout.insertWidget(target, widget, 0, Qt.AlignmentFlag.AlignBottom)
             target += 1
 
+        layout.invalidate()
+
+    def _refresh_navigation_footer(self) -> None:
+        """重新计算并显示固定底栏，兼容窗口缩放和导航重建后的布局延迟。"""
+        user_card = getattr(self, "user_card", None)
+        if user_card is None:
+            return
+        panel = getattr(self.navigationInterface, "panel", None)
+        footer = getattr(panel, "bottomLayout", None)
+        if footer is None:
+            return
+
+        user_card.show()
+        user_card.raise_()
+        footer.invalidate()
+        panel.updateGeometry()
+        panel.update()
+
     def open_workspace_manager(self) -> None:
         dialog = WorkspaceManagerDialog(self.ctx, self)
         dialog.exec()
@@ -375,8 +430,7 @@ class MainWindow(FluentWindow):
             self.navigationInterface.expand(useAni=False)
 
     def _check_npc_startup(self) -> None:
-        settings_page = self._pages.get("settings")
-        panel = getattr(settings_page, "npc_panel", None)
+        panel = getattr(self.settings_center, "npc_panel", None)
         check = getattr(panel, "startup_check", None)
         if callable(check):
             check()
@@ -386,17 +440,39 @@ class MainWindow(FluentWindow):
         if self._startup_update_checked or not self.ctx.online:
             return
         self._startup_update_checked = True
-        settings_page = self._pages.get("settings")
-        check = getattr(settings_page, "check_updates", None)
+        check = getattr(self.settings_center, "check_updates", None)
         if callable(check):
             check(auto=True)
 
     # ------------------------------------------------------------------ 用户卡片
+    def avatar_pixmap(self) -> QPixmap | None:
+        return self._avatar_pixmap
+
+    def open_account_panel(self) -> None:
+        if self.ctx.online:
+            self.account_panel.close_panel()
+            self.open_settings("account")
+        else:
+            self.settings_center.close_panel()
+            self.account_panel.open_panel()
+
+    def open_settings(self, section: str = "general") -> None:
+        self.account_panel.close_panel()
+        self.settings_center.open_panel(section)
+
+    def choose_avatar(self) -> None:
+        self._choose_avatar()
+
+    def change_nickname(self) -> None:
+        self._change_nickname()
+
     def _show_account_panel(self) -> None:
         if self.account_panel.isVisible():
             self.account_panel.close_panel()
+        elif self.settings_center.isVisible():
+            self.settings_center.close_panel()
         else:
-            self.account_panel.open_panel()
+            self.open_account_panel()
 
     def _choose_avatar(self) -> None:
         if not self.ctx.online:
@@ -453,21 +529,44 @@ class MainWindow(FluentWindow):
         if data:
             pixmap = QPixmap()
             if pixmap.loadFromData(data):
+                self._avatar_pixmap = pixmap
+                if (
+                    self.ctx.config.remember_me
+                    and isinstance(self.ctx.config.saved_account, dict)
+                    and self.ctx.config.saved_account.get("username") == self.ctx.config.username
+                ):
+                    try:
+                        pixmap.scaled(
+                            128,
+                            128,
+                            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                            Qt.TransformationMode.SmoothTransformation,
+                        ).save(str(remembered_avatar_path()), "PNG")
+                    except OSError:
+                        pass
                 self.user_card.setAvatar(pixmap)
-                panel = getattr(self, "account_panel", None)
-                if panel is not None:
-                    panel.profile_avatar.setImage(pixmap)
+                center = getattr(self, "settings_center", None)
+                if center is not None:
+                    center.sync_avatar()
                 self._restore_avatar_radius()
+                self._sync_home_avatar()
                 return
         self._set_default_avatar()
 
     def _set_default_avatar(self) -> None:
-        self.user_card.setAvatarIcon(FIF.PEOPLE)
-        panel = getattr(self, "account_panel", None)
-        if panel is not None:
-            display = self.ctx.config.display_name or self.ctx.config.username or "用户"
-            panel.profile_avatar.setText(display[:2])
+        self._avatar_pixmap = None
+        display = self.ctx.config.display_name or self.ctx.config.username or "本地用户"
+        self.user_card.setAvatar(build_default_avatar(display, 128))
+        center = getattr(self, "settings_center", None)
+        if center is not None:
+            center.sync_avatar()
         self._restore_avatar_radius()
+        self._sync_home_avatar()
+
+    def _sync_home_avatar(self) -> None:
+        home = self._pages.get("home")
+        if home is not None and hasattr(home, "sync_avatar"):
+            home.sync_avatar()
 
     def _restore_avatar_radius(self) -> None:
         compacted = bool(getattr(self.user_card, "isCompacted", False))
@@ -495,6 +594,19 @@ class MainWindow(FluentWindow):
 
     # ------------------------------------------------------------------
     def navigate(self, page_id: str) -> None:
+        if page_id == "settings":
+            self.open_settings("general")
+            return
+        if page_id.startswith("settings:"):
+            self.open_settings(page_id.split(":", 1)[1] or "general")
+            return
+        if page_id == "account":
+            self.open_settings("account")
+            return
+        if getattr(self, "account_panel", None) is not None and self.account_panel.isVisible():
+            self.account_panel.close_panel()
+        if getattr(self, "settings_center", None) is not None and self.settings_center.isVisible():
+            self.settings_center.close_panel()
         # 不可见（已隐藏 / 非管理员 / 插件未加载）时统一回主页
         if not self.ctx.workspace.is_visible(page_id):
             page_id = "home"
@@ -541,14 +653,17 @@ class MainWindow(FluentWindow):
                 self.user_card.setName(display)
             if callable(set_subtitle) and current_subtitle != role:
                 set_subtitle(role)
+            if self._avatar_pixmap is None:
+                self.user_card.setAvatar(build_default_avatar(display, 128))
+                self._restore_avatar_radius()
             self.user_card.setToolTip(f"{display} · {role} · 点击打开账户面板")
         for page in self._pages.values():
             sync = getattr(page, "_sync_header", None)
             if callable(sync):
                 sync()
-        panel = getattr(self, "account_panel", None)
+        panel = getattr(self, "settings_center", None)
         if panel is not None:
-            panel._sync_state()
+            panel._sync_account_state()
 
     def _on_connection_changed(self, online: bool) -> None:
         # 登录/退出可能改变角色，仪表盘选项卡需要立即出现或消失
@@ -577,11 +692,71 @@ class MainWindow(FluentWindow):
         if current is not None and hasattr(current, "on_show"):
             current.on_show()
 
+    def _sync_window_surface(self, *_args) -> None:
+        apply_window_surface(self, getattr(self.ctx.config, "surface_mode", "liquid_glass"))
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
+        if watched is getattr(self, "navigationInterface", None) and event.type() == QEvent.Type.Resize:
+            self.update()
+        return super().eventFilter(watched, event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().paintEvent(event)
+        painter = QPainter(self)
+        try:
+            paint_ambient_backdrop(painter, self.width(), self.height())
+            nav = getattr(self, "navigationInterface", None)
+            nav_w = nav.width() if nav is not None and nav.isVisible() else 0
+            if nav_w > 0:
+                dark = isDarkTheme()
+                glass = current_surface_mode() == "liquid_glass"
+                top_y = float(self.titleBar.height() if hasattr(self, "titleBar") else 48)
+                bot_y = float(self.height())
+
+                if bot_y > top_y + 16.0:
+                    tint_grad = QLinearGradient(QPointF(0.0, top_y), QPointF(0.0, min(bot_y, top_y + 36.0)))
+                    if glass:
+                        tint_c = QColor(8, 12, 22, 26) if dark else QColor(255, 255, 255, 55)
+                    else:
+                        tint_c = QColor(14, 17, 24, 48) if dark else QColor(255, 255, 255, 72)
+                    tint_grad.setColorAt(0.0, QColor(tint_c.red(), tint_c.green(), tint_c.blue(), 0))
+                    tint_grad.setColorAt(1.0, tint_c)
+                    painter.fillRect(0, int(top_y), nav_w, int(bot_y - top_y), tint_grad)
+
+                    x = float(nav_w) - 0.5
+                    y0 = top_y + 4.0
+                    y1 = bot_y - 12.0
+                    if y1 > y0 + 20.0:
+                        grad = QLinearGradient(QPointF(x, y0), QPointF(x, y1))
+                        if glass:
+                            if dark:
+                                grad.setColorAt(0.00, QColor(255, 255, 255, 0))
+                                grad.setColorAt(0.08, QColor(255, 255, 255, 28))
+                                grad.setColorAt(0.50, QColor(148, 185, 255, 34))
+                                grad.setColorAt(0.92, QColor(255, 255, 255, 26))
+                                grad.setColorAt(1.00, QColor(255, 255, 255, 0))
+                            else:
+                                grad.setColorAt(0.00, QColor(15, 23, 42, 0))
+                                grad.setColorAt(0.08, QColor(15, 23, 42, 22))
+                                grad.setColorAt(0.50, QColor(15, 23, 42, 26))
+                                grad.setColorAt(0.92, QColor(15, 23, 42, 20))
+                                grad.setColorAt(1.00, QColor(15, 23, 42, 0))
+                        else:
+                            c = QColor(255, 255, 255, 22) if dark else QColor(15, 23, 42, 22)
+                            grad.setColorAt(0.00, QColor(c.red(), c.green(), c.blue(), 0))
+                            grad.setColorAt(0.08, c)
+                            grad.setColorAt(0.92, c)
+                            grad.setColorAt(1.00, QColor(c.red(), c.green(), c.blue(), 0))
+                        painter.setPen(QPen(grad, 1.0))
+                        painter.drawLine(QPointF(x, y0), QPointF(x, y1))
+        finally:
+            painter.end()
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        panel = getattr(self, "account_panel", None)
-        if panel is not None:
-            panel.sync_geometry()
+        for overlay in (getattr(self, "account_panel", None), getattr(self, "settings_center", None)):
+            if overlay is not None:
+                overlay.sync_geometry()
 
     # ------------------------------------------------------------------
     def show_toast(self, message: str, tone: str = "success") -> None:

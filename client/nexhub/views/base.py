@@ -9,6 +9,7 @@ from qfluentwidgets import (
     FluentIcon as FIF,
     SingleDirectionScrollArea,
     TitleLabel,
+    isDarkTheme,
 )
 
 from ..context import AppContext
@@ -37,8 +38,8 @@ class BasePage(QWidget):
         self.content = QWidget()
         self.content.setObjectName("PageContent")
         self.content_layout = QVBoxLayout(self.content)
-        self.content_layout.setContentsMargins(36, 18, 36, 32)
-        self.content_layout.setSpacing(18)
+        self.content_layout.setContentsMargins(32, 20, 32, 28)
+        self.content_layout.setSpacing(16)
         self.scroll.setWidget(self.content)
         self.scroll.enableTransparentBackground()
         outer.addWidget(self.scroll)
@@ -65,6 +66,9 @@ class BasePage(QWidget):
         self.header_actions = QHBoxLayout()
         self.header_actions.setSpacing(8)
         self.connection_pill = status_pill("离线体验", FIF.INFO)
+        self.connection_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.connection_pill.setToolTip("点击管理账户或服务器连接")
+        self.connection_pill.clicked.connect(self.ctx.open_account_panel)
         self.theme_button = icon_button(
             FIF.BRIGHTNESS,
             tooltip="切换深浅主题",
@@ -82,8 +86,13 @@ class BasePage(QWidget):
 
     def _sync_header(self, _theme: str | None = None) -> None:
         online = self.ctx.online
+        dark = isDarkTheme()
+        self.subtitle_label.setStyleSheet(
+            f"color: {'#8b949e' if dark else '#5f6c7b'};"
+        )
         self.connection_pill.setText("ECS 已连接" if online else "离线体验")
         self.connection_pill.setIcon(FIF.CONNECT if online else FIF.INFO)
+        self.connection_pill.set_tone("success" if online else "")
         target = "浅色" if self.ctx.theme.effective_theme == "dark" else "深色"
         self.theme_button.setToolTip(f"切换为{target}主题")
 

@@ -1,6 +1,7 @@
 """共享广场：Fluent 卡片网格与选择性下载。"""
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QGridLayout,
@@ -11,7 +12,6 @@ from PyQt6.QtWidgets import (
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
-    CardWidget,
     ComboBox,
     FluentIcon as FIF,
     SearchLineEdit,
@@ -27,7 +27,7 @@ from ..widgets.common import (
     status_pill,
 )
 from ..widgets.file_browser import FileBrowserDialog
-from ..widgets.info_popup import ClickableRow, ShareInfoPopup
+from ..widgets.info_popup import ClickableCard, ShareInfoPopup
 from ..workers import FunctionWorker
 from .base import BasePage
 
@@ -157,8 +157,8 @@ class SquarePage(BasePage):
                 self.empty.show()
             return
         self.empty.hide()
-        self.grid.setHorizontalSpacing(2 if self.compact else 14)
-        self.grid.setVerticalSpacing(2 if self.compact else 14)
+        self.grid.setHorizontalSpacing(6 if self.compact else 14)
+        self.grid.setVerticalSpacing(6 if self.compact else 14)
         for index, share in enumerate(items):
             if self.compact:
                 self.grid.addWidget(self._row_compact(share), index, 0, 1, 2)
@@ -166,47 +166,67 @@ class SquarePage(BasePage):
                 self.grid.addWidget(self._card(share), index // 2, index % 2)
 
     def _row_compact(self, share: dict) -> QWidget:
-        """紧凑模式：单行显示共享，操作收成小按钮。"""
+        """紧凑模式：与网盘一致的卡片行和显式操作按钮。"""
         is_oss = share.get("storage_type") == "oss"
-        row_host = ClickableRow()
+        row_host = ClickableCard()
+        row_host.setMinimumHeight(62)
         row = QHBoxLayout(row_host)
-        row.setContentsMargins(0, 1, 0, 1)
-        row.setSpacing(8)
-        row.addWidget(icon_widget(FIF.CLOUD if is_oss else FIF.SYNC, 16))
-        title = CaptionLabel(str(share.get("name") or "未命名共享"))
-        title.setMinimumWidth(150)
-        row.addWidget(title, 1)
-        row.addWidget(
-            CaptionLabel(str(share.get("owner_display") or share.get("owner") or "未知用户"))
+        row.setContentsMargins(12, 7, 10, 7)
+        row.setSpacing(10)
+        icon = icon_widget(FIF.CLOUD if is_oss else FIF.SYNC, 20)
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        row.addWidget(icon)
+
+        text_box = QVBoxLayout()
+        text_box.setSpacing(2)
+        title = StrongBodyLabel(str(share.get("name") or "未命名共享"))
+        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        text_box.addWidget(title)
+        meta = CaptionLabel(
+            f"{share.get('owner_display') or share.get('owner') or '未知用户'}"
+            f" · {'OSS' if is_oss else '临时'}"
+            f" · {share.get('file_count', 0)} 个文件"
+            f" · {human_size(share.get('total_size', 0))}"
+            f" · {relative_time(share.get('created_at'))}"
         )
-        row.addWidget(CaptionLabel("OSS" if is_oss else "临时"))
-        row.addWidget(
-            CaptionLabel(
-                f"{share.get('file_count', 0)} 个 · {human_size(share.get('total_size', 0))}"
-                f" · {relative_time(share.get('created_at'))}"
-            )
-        )
+        meta.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        text_box.addWidget(meta)
+        row.addLayout(text_box, 1)
+
         copy_button = make_button(
-            "", transparent=True, icon=FIF.COPY, on_click=lambda: self._copy_link(share)
+            "复制", transparent=True, icon=FIF.COPY, on_click=lambda: self._copy_link(share)
         )
         copy_button.setToolTip("复制链接")
-        copy_button.setFixedSize(30, 26)
+        copy_button.setMinimumWidth(58)
+        copy_button.setFixedHeight(30)
         if not self.ctx.shares.public_link(share):
             copy_button.setEnabled(False)
             copy_button.setToolTip("离线体验模式不生成公网链接")
         row.addWidget(copy_button)
-        info_button = make_button("", transparent=True, icon=FIF.INFO)
-        info_button.setToolTip("查看介绍")
-        info_button.setFixedSize(30, 26)
-        row.addWidget(info_button)
         browse = make_button("浏览", transparent=True, icon=FIF.FOLDER)
+        browse.setMinimumWidth(64)
+        browse.setFixedHeight(30)
         browse.clicked.connect(lambda: self._browse(share, browse))
         row.addWidget(browse)
-        info_button.clicked.connect(lambda: self._show_info(share, info_button, browse))
-        row_host.clicked.connect(lambda: self._show_info(share, row_host, browse))
+        row_host.point_clicked.connect(
+            lambda position: self._show_info(
+                share,
+                row_host,
+                browse,
+                position=position,
+            )
+        )
+        row_host.double_clicked.connect(lambda: self._browse(share, browse))
         return row_host
 
-    def _show_info(self, share: dict, anchor: QWidget, browse_button: QWidget) -> None:
+    def _show_info(
+        self,
+        share: dict,
+        anchor: QWidget,
+        browse_button: QWidget,
+        *,
+        position=None,
+    ) -> None:
         if getattr(self, "_info_popup", None) is None:
             self._info_popup = ShareInfoPopup(self)
         self._info_popup.show_for(
@@ -215,10 +235,11 @@ class SquarePage(BasePage):
             on_copy=lambda: self._copy_link(share),
             on_browse=lambda: self._browse(share, browse_button),
             public_link=self.ctx.shares.public_link(share),
+            position=position,
         )
 
     def _card(self, share: dict) -> QWidget:
-        card = CardWidget()
+        card = ClickableCard()
         card.setBorderRadius(12)
         card.setMinimumHeight(210)
         layout = QVBoxLayout(card)
@@ -267,6 +288,15 @@ class SquarePage(BasePage):
         browse.clicked.connect(lambda: self._browse(share, browse))
         footer.addWidget(browse)
         layout.addLayout(footer)
+        card.point_clicked.connect(
+            lambda position: self._show_info(
+                share,
+                card,
+                browse,
+                position=position,
+            )
+        )
+        card.double_clicked.connect(lambda: self._browse(share, browse))
         return card
 
     # ------------------------------------------------------------------
@@ -287,7 +317,7 @@ class SquarePage(BasePage):
 
     def _open_browser(self, share: dict, manifest: dict, button) -> None:
         button.setEnabled(True)
-        button.setText("浏览文件")
+        button.setText("浏览" if self.compact else "浏览文件")
         dialog = FileBrowserDialog(
             self.ctx,
             title=share.get("name", "共享文件"),
@@ -303,7 +333,7 @@ class SquarePage(BasePage):
 
     def _manifest_failed(self, message: str, button) -> None:
         button.setEnabled(True)
-        button.setText("浏览文件")
+        button.setText("浏览" if self.compact else "浏览文件")
         self.ctx.notify(f"无法打开共享：{message}", "error")
 
     def _copy_link(self, share: dict) -> None:

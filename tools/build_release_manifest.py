@@ -1,6 +1,7 @@
-"""Create the signed 0.1.8 client/server download manifest."""
+"""Create a signed download manifest with independent client/server versions."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from datetime import date
@@ -11,7 +12,6 @@ from release_signing import DEFAULT_KEY, sign_latest
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "release"
 CLIENT_DIST = ROOT / "client" / "dist"
-VERSION = "0.1.8"
 
 
 def sha256(path: Path) -> str:
@@ -31,9 +31,16 @@ def artifact(path: Path) -> dict:
 
 
 def main() -> int:
-    legacy = RELEASE / f"NexHub-v{VERSION}.exe"
-    portable = RELEASE / f"NexHub-v{VERSION}-win64.zip"
-    installer = RELEASE / f"NexHub-Setup-{VERSION}.exe"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--client-version", required=True)
+    parser.add_argument("--server-version", required=True)
+    parser.add_argument("--published-at", default=date.today().isoformat())
+    args = parser.parse_args()
+    client_version = args.client_version.strip().lstrip("v")
+    server_version = args.server_version.strip().lstrip("v")
+    legacy = RELEASE / f"NexHub-v{client_version}.exe"
+    portable = RELEASE / f"NexHub-v{client_version}-win64.zip"
+    installer = RELEASE / f"NexHub-Setup-{client_version}.exe"
     server = RELEASE / "NexHub-Server-Deploy.zip"
     bundle = RELEASE / "NexHub-Server-Bundle.zip"
     for path in (legacy, portable, installer, server, bundle):
@@ -44,17 +51,20 @@ def main() -> int:
     installer_meta = artifact(installer)
     server_meta = artifact(server)
     payload = {
-        "version": VERSION,
+        "version": client_version,
+        "client_version": client_version,
+        "server_version": server_version,
         "download_url": legacy.name,
         "page_url": "./",
         "server_download_url": server.name,
         "server_bundle_url": bundle.name,
-        "published_at": date(2026, 11, 29).isoformat(),
+        "published_at": args.published_at,
         "notes": [
-            "安全更新：修复跨用户 OSS 清理、上传配额绕过和公开分享 token 写入风险",
-            "管理后台与网盘上传新增限流、严格 Cookie、跨站请求检查和会话撤销",
-            "更新清单与插件索引新增 Ed25519 签名，客户端安装包校验 SHA-256",
-            "服务端升级至 0.1.8；旧版客户端需升级后继续连接",
+            f"NexHub 客户端与服务端同步更新至 v{client_version}",
+            "网盘与共享广场统一为 Explorer 式文件浏览，支持文件夹导航和范围勾选",
+            "双击网盘文件或右键共享会先填写名称与说明，确认后进入共享页面",
+            "服务端支持直连 80 端口，并预装 Nginx 供后续 HTTPS 配置使用",
+            "现有 OSS 共享文件可迁移到发布者网盘，迁移过程包含配额检查",
         ],
         "sha256": legacy_meta["sha256"],
         "size": legacy_meta["size"],

@@ -130,16 +130,16 @@
     <main>
       <section class="hero">
         <div>
-          <div class="badge"><span class="dot"></span> v0.1.8 安全更新</div>
+          <div class="badge"><span class="dot"></span> v0.1.9-beta 预发行版</div>
           <h1>把文件与远程桌面<br><span>放进同一个工作台</span></h1>
           <p class="lead">NexHub 是面向 Windows 的共享与远程主机客户端：文件共享、OSS 长期缓存、临时穿透、RDP 主机、同账号在线设备和 NPS 隧道集中管理。</p>
           <div class="actions" id="download">
-            <a class="btn btn-primary" href="NexHub-Setup-0.1.8.exe" download>↓ 下载 Windows 安装包</a>
-            <a class="btn btn-ghost" href="NexHub-v0.1.8.exe" download>旧客户端单文件</a>
+            <a class="btn btn-primary" href="NexHub-Setup-0.1.9-beta.exe" download>↓ 下载 Windows 安装包</a>
+            <a class="btn btn-ghost" href="NexHub-v0.1.9-beta.exe" download>旧客户端单文件</a>
             <a class="btn btn-ghost" href="NexHub-Server-Deploy.zip">服务端一键部署包</a>
             <a class="btn btn-ghost" href="latest.json">查看更新信息</a>
           </div>
-          <div class="meta">Windows 10 / 11 · 安装包 / 单文件回退 / 便携版 · 当前版本 v0.1.8</div>
+          <div class="meta">Windows 10 / 11 · 安装包 / 单文件回退 / 便携版 · 当前预发行版 v0.1.9-beta</div>
         </div>
         <div class="preview" aria-hidden="true">
           <div class="preview-inner">
@@ -185,13 +185,12 @@
             </ul>
           </div>
           <div class="card" id="notes">
-            <div class="eyebrow">Security Release</div><h2 style="font-size:24px;margin-bottom:16px">v0.1.8</h2>
+            <div class="eyebrow">Client / Server Preview</div><h2 style="font-size:24px;margin-bottom:16px">v0.1.9-beta</h2>
             <ul class="changelog">
-              <li>修复 OSS 共享清理可影响其他用户数据的问题，容量不足时只清理当前用户自己的缓存。</li>
-              <li>上传接口按真实字节数执行配额校验；网页网盘增加单文件、批次和总量限制。</li>
-              <li>临时共享改为独立写凭证并默认关闭写回，公开分享链接不再具备本机写入权限。</li>
-              <li>新增登录与注册限流、密码长度要求、会话版本撤销、跨站请求检查和可信代理校验。</li>
-              <li>更新清单与插件索引启用 Ed25519 签名，客户端拒绝未签名或被篡改的更新。</li>
+              <li>网盘与共享广场统一为 Explorer 式文件浏览，支持文件夹导航、前进后退、全选和滑动范围勾选。</li>
+              <li>双击网盘文件或右键共享会先填写共享名称与说明，确认后进入共享页面。</li>
+              <li>服务端可直连 80 端口运行；Nginx 预装备用，NPS HTTP/HTTPS 代理端口调整为 8090/8443。</li>
+              <li>现有 OSS 共享文件可迁移到发布者网盘，迁移过程支持配额检查与失败重试保护。</li>
             </ul>
           </div>
         </div>
@@ -199,7 +198,7 @@
     </main>
 
     <footer>
-      <span>NexHub v0.1.8 · 文件共享与远程主机 · <a href="https://github.com/mouchenguo/NexHub" target="_blank" rel="noreferrer">GitHub</a></span>
+      <span>NexHub v0.1.9-beta · 文件共享与远程主机 · <a href="https://github.com/mouchenguo/NexHub" target="_blank" rel="noreferrer">GitHub</a></span>
       <span>更新清单：<a href="latest.json"><code>latest.json</code></a></span>
     </footer>
   </div>

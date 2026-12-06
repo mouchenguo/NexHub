@@ -36,10 +36,11 @@ from ..widgets.common import (
     status_pill,
 )
 from ..workers import FunctionWorker
+from ..widgets.surface import GlassDialog
 from .base import BasePage
 
 
-class ChangeNicknameDialog(QDialog):
+class ChangeNicknameDialog(GlassDialog):
     def __init__(self, ctx, parent: QWidget | None = None):
         super().__init__(parent)
         self.ctx = ctx
@@ -123,7 +124,7 @@ class ChangeNicknameDialog(QDialog):
         self._error(message)
 
 
-class ChangePasswordDialog(QDialog):
+class ChangePasswordDialog(GlassDialog):
     def __init__(self, ctx, parent: QWidget | None = None):
         super().__init__(parent)
         self.ctx = ctx

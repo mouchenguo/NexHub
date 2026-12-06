@@ -133,7 +133,7 @@ def download_records(user: dict = Depends(get_current_user)):
 @router.get("/oss")
 def oss_usage(user: dict = Depends(get_current_user)):
     used = user_oss_used(int(user["id"]))
-    quota = quota_bytes()
+    quota = quota_bytes(int(user["id"]))
     return {
         "oss_used": used,
         "oss_quota": quota,

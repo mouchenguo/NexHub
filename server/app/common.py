@@ -19,14 +19,25 @@ def normalize_account_text(value: str) -> str:
     return unicodedata.normalize("NFC", (value or "").strip())
 
 
-def quota_bytes() -> int:
+def quota_bytes(user_id: int | None = None) -> int:
     try:
-        return max(
+        default_quota = max(
             0,
             int(db.get_setting("oss_quota_bytes", str(settings.oss_default_quota_gb * GIB))),
         )
     except ValueError:
-        return settings.oss_default_quota_gb * GIB
+        default_quota = settings.oss_default_quota_gb * GIB
+    if user_id is None:
+        return default_quota
+    row = db.query_one(
+        "SELECT oss_quota_bytes FROM users WHERE id = ?", (int(user_id),)
+    )
+    if row and row.get("oss_quota_bytes") is not None:
+        try:
+            return max(0, int(row["oss_quota_bytes"]))
+        except (TypeError, ValueError):
+            pass
+    return default_quota
 
 
 def drive_used(user_id: int) -> int:
@@ -67,17 +78,22 @@ def web_base(request=None) -> str:
 
 
 def user_payload(user: dict) -> dict:
-    used = user_oss_used(int(user["id"]))
+    uid = int(user["id"])
+    used = user_oss_used(uid)
+    custom_raw = user.get("oss_quota_bytes")
+    custom_quota = int(custom_raw) if custom_raw is not None else None
     return {
-        "id": user["id"],
+        "id": uid,
         "username": user["username"],
         "display_name": user.get("display_name") or user["username"],
         "role": user.get("role", "user"),
         "enabled": bool(user.get("enabled", 1)),
         "status": user.get("status") or "approved",
         "has_avatar": bool(user.get("avatar_ext")),
+        "drive_used": drive_used(uid),
         "oss_used": used,
-        "oss_quota": quota_bytes(),
+        "oss_quota": quota_bytes(uid),
+        "custom_quota": custom_quota,
         "created_at": user.get("created_at"),
         "last_login": user.get("last_login"),
     }
@@ -207,9 +223,9 @@ def client_ip(request) -> str:
 
 def validate_temp_share_url(raw: str) -> str:
     """Allow only an NPS host and the configured public tunnel port range."""
-    value = (raw or "").strip().rstrip("/")
+    cleaned = (raw or "").strip().rstrip("/")
     try:
-        parsed = urlsplit(value)
+        parsed = urlsplit(cleaned)
         port = parsed.port
     except ValueError as exc:
         raise ValueError("穿透地址格式不正确") from exc
@@ -223,11 +239,11 @@ def validate_temp_share_url(raw: str) -> str:
     ):
         raise ValueError("穿透地址必须以 http(s):// 开头且不能包含认证信息")
     allowed_hosts = set()
-    for value in (
+    for host_setting in (
         db.get_setting("nps_domain", settings.nps_domain),
         db.get_setting("nps_server_addr", settings.nps_server_addr),
     ):
-        candidate = str(value).strip()
+        candidate = str(host_setting).strip()
         if not candidate:
             continue
         if "://" in candidate:
@@ -242,7 +258,7 @@ def validate_temp_share_url(raw: str) -> str:
         <= settings.nps_tunnel_port_end
     ):
         raise ValueError("穿透地址端口不在服务端允许的范围内")
-    return value
+    return cleaned
 
 
 def log_download(

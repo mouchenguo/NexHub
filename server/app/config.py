@@ -59,7 +59,7 @@ def _resolve_path(raw: str, default: Path) -> Path:
 @dataclass
 class Settings:
     app_name: str = "NexHub Server"
-    version: str = "0.1.8"
+    version: str = "0.1.9-beta"
     base_dir: Path = BASE_DIR
     templates_dir: Path = BASE_DIR / "app" / "templates"
     static_dir: Path = BASE_DIR / "app" / "static"
@@ -83,9 +83,9 @@ class Settings:
     update_mirror_url: str = (
         _env(
             "NEXHUB_UPDATE_MIRROR",
-            "http://47.108.130.177:8000/nexhub/downloads",
+            "http://47.108.130.177/nexhub/downloads",
         ).strip().rstrip("/")
-        or "http://47.108.130.177:8000/nexhub/downloads"
+        or "http://47.108.130.177/nexhub/downloads"
     )
     update_install_requirements: bool = _env_bool("NEXHUB_UPDATE_PIP", True)
     web_base: str = _env("NEXHUB_WEB_BASE", "").rstrip("/")

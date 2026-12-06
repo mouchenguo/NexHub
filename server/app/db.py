@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL,
     last_login TEXT,
     avatar_ext TEXT NOT NULL DEFAULT '',
-    session_version INTEGER NOT NULL DEFAULT 1
+    session_version INTEGER NOT NULL DEFAULT 1,
+    oss_quota_bytes INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS shares (
@@ -248,6 +249,10 @@ def init_db() -> None:
         if "session_version" not in columns:
             conn.execute(
                 "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"
+            )
+        if "oss_quota_bytes" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN oss_quota_bytes INTEGER"
             )
         for user_row in conn.execute(
             "SELECT id, display_name FROM users WHERE display_name <> ''"

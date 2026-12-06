@@ -60,6 +60,11 @@ class DriveShareIn(BaseModel):
     description: str = Field(default="", max_length=500)
 
 
+class DriveBulkShareIn(DriveShareIn):
+    file_ids: list[int] = Field(default_factory=list, max_length=500)
+    folder_paths: list[str] = Field(default_factory=list, max_length=100)
+
+
 class DeviceHeartbeatIn(BaseModel):
     device_id: str = Field(min_length=8, max_length=64)
     name: str = Field(min_length=1, max_length=80)
@@ -87,6 +92,25 @@ class NpsTunnelCreateIn(BaseModel):
     @classmethod
     def strip_values(cls, value: str) -> str:
         return value.strip()
+
+
+class AdminUserReviewIn(BaseModel):
+    action: Literal["approve", "reject"]
+
+
+class AdminUserQuotaIn(BaseModel):
+    quota_gb: float | None = Field(default=None, ge=0.0, le=102400.0)
+
+
+class AdminResetPasswordIn(BaseModel):
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminSettingsIn(BaseModel):
+    oss_quota_gb: float | None = Field(default=None, gt=0.0, le=102400.0)
+    registration_auto_approve: bool | None = None
+    web_base: str | None = Field(default=None, max_length=512)
+    oss_network: Literal["public", "internal"] | None = None
 
 
 class NpsTunnelUpdateIn(BaseModel):

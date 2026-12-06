@@ -32,8 +32,9 @@ sys.path.insert(0, str(SERVER_ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import db, restart_service, update_apply, update_service  # noqa: E402
+from app.drive_migration import migrate_oss_shares_to_drive  # noqa: E402
 from app.main import app  # noqa: E402
-from app.oss_service import derive_oss_endpoints  # noqa: E402
+from app.oss_service import derive_oss_endpoints, oss_service  # noqa: E402
 from app.routers import admin as admin_router  # noqa: E402
 
 
@@ -317,6 +318,16 @@ def main() -> int:
 
         page = client.get(f"/s/{share['token']}")
         check(page.status_code == 200 and "自动化测试共享" in page.text, "网页端分享页")
+        public_folder = client.get(
+            f"/s/{share['token']}",
+            params={"folder": "docs"},
+        )
+        check(
+            public_folder.status_code == 200
+            and "hello.txt" in public_folder.text
+            and "data.csv" not in public_folder.text,
+            "网页分享页按文件夹浏览",
+        )
 
         mine = client.get("/api/shares", params={"scope": "mine"}, headers=demo_headers)
         check(mine.status_code == 200 and len(mine.json()["items"]) == 1, "我的共享列表")
@@ -511,6 +522,26 @@ def main() -> int:
             "OSS 标准 endpoint 自动推导内网地址",
         )
         check(derive_oss_endpoints("") == ("", ""), "未配置 OSS endpoint 时推导为空")
+        large_size = 2 * 1024 ** 3
+        with (
+            patch.object(oss_service, "remote", True),
+            patch.object(oss_service, "bucket") as fake_bucket,
+            patch.object(
+                oss_service,
+                "object_size",
+                side_effect=[large_size, None, large_size],
+            ),
+        ):
+            fake_bucket.bucket_name = "test-bucket"
+            fake_bucket.init_multipart_upload.return_value.upload_id = "upload-1"
+            fake_bucket.upload_part_copy.return_value = Mock(etag="etag")
+            copied_size = oss_service.copy_object("source.bin", "target.bin")
+        check(
+            copied_size == large_size
+            and fake_bucket.upload_part_copy.call_count == 4
+            and fake_bucket.complete_multipart_upload.called,
+            "OSS 大文件使用服务端分片复制",
+        )
         invalid_network = client.post(
             "/admin/oss/network",
             data={"network": "bogus"},
@@ -651,13 +682,13 @@ def main() -> int:
             mirror_info = update_service.check_for_server_update(
                 "0.1.0-beta",
                 "https://example.test/releases",
-                mirror_url="http://47.108.130.177:8000/nexhub/downloads",
+                mirror_url="http://47.108.130.177/nexhub/downloads",
             )
         check(
             mirror_info.latest_version == "0.3.0-beta"
             and mirror_info.update_available
             and mirror_info.server_download_url
-            == "http://47.108.130.177:8000/nexhub/downloads/NexHub-Server-Deploy.zip"
+                == "http://47.108.130.177/nexhub/downloads/NexHub-Server-Deploy.zip"
             and mirror_info.server_sha256 == "def456"
             and "47.108.130.177" in mirror_info.source,
             "检查更新优先读取 47 下载镜像清单",
@@ -691,7 +722,7 @@ def main() -> int:
             mixed_info = update_service.check_for_server_update(
                 "0.1.0-beta",
                 "https://example.test/releases",
-                mirror_url="http://47.108.130.177:8000/nexhub/downloads",
+                mirror_url="http://47.108.130.177/nexhub/downloads",
             )
         check(
             mixed_info.latest_version == "0.2.5-beta"
@@ -730,8 +761,8 @@ def main() -> int:
             current_version="0.1.0-beta",
             latest_version="0.3.0-beta",
             update_available=True,
-            release_url="http://47.108.130.177:8000/nexhub/downloads/",
-            server_download_url="http://47.108.130.177:8000/nexhub/downloads/NexHub-Server-Deploy.zip",
+            release_url="http://47.108.130.177/nexhub/downloads/",
+            server_download_url="http://47.108.130.177/nexhub/downloads/NexHub-Server-Deploy.zip",
             published_at="2026-11-01",
             notes=["服务端一键更新"],
             source="下载镜像 47.108.130.177",
@@ -778,7 +809,7 @@ def main() -> int:
             return_value={
                 "mode": "systemd",
                 "detail": "已请求退出，systemd 将在数秒内自动拉起（nexhub.service）",
-                "command": ["python", "run.py", "--host", "0.0.0.0", "--port", "8000"],
+                "command": ["python", "run.py", "--host", "0.0.0.0", "--port", "80"],
             },
         ):
             restart_page = client.post("/admin/settings/restart", cookies=admin_login.cookies)
@@ -797,7 +828,7 @@ def main() -> int:
                 "previous_version": "0.1.0-beta",
                 "applied_at": "2026-11-11 00:00 UTC",
                 "backup": str(update_root / "backups" / "server-0.1.0-beta-1"),
-                "source": "http://47.108.130.177:8000/nexhub/downloads/NexHub-Server-Deploy.zip",
+                "source": "http://47.108.130.177/nexhub/downloads/NexHub-Server-Deploy.zip",
                 "requirements": "unchanged",
             },
         ):
@@ -894,6 +925,18 @@ def main() -> int:
             and drive_share_json["public_url"].endswith(drive_share_json["token"]),
             "从网盘直接创建共享（不重新上传）",
         )
+        repeated_drive_share = client.post(
+            f"/api/drive/files/{item['id']}/share",
+            json={"name": "再次打开"},
+            headers=drive_headers,
+        )
+        check(
+            repeated_drive_share.status_code == 200
+            and repeated_drive_share.json()["id"] == drive_share_json["id"]
+            and repeated_drive_share.json()["token"] == drive_share_json["token"]
+            and repeated_drive_share.json()["name"] == "再次打开",
+            "重复打开同一网盘文件时复用并更新共享信息",
+        )
         used_objects = db.query_all(
             "SELECT object_key FROM oss_objects WHERE share_id = ?",
             (drive_share_json["id"],),
@@ -973,11 +1016,51 @@ def main() -> int:
         )
         check(bad_login.status_code == 401, "网页网盘拒绝错误密码")
         web_page = client.get("/drive", cookies=web_login.cookies)
+        notes_page = client.get(
+            "/drive",
+            params={"folder": "notes"},
+            cookies=web_login.cookies,
+        )
         check(
             web_page.status_code == 200
             and "我的网盘" in web_page.text
-            and "readme.txt" in web_page.text,
-            "网页网盘展示文件列表",
+            and "notes" in web_page.text
+            and notes_page.status_code == 200
+            and "readme.txt" in notes_page.text,
+            "网页网盘按文件夹浏览文件",
+        )
+        check(
+            'id="quick-share-dialog"' in notes_page.text
+            and 'id="quick-share-form"' in notes_page.text
+            and f'data-file-id="{item["id"]}"' in notes_page.text
+            and "双击填写共享信息" in notes_page.text,
+            "网页网盘文件双击后显示共享信息弹窗",
+        )
+        web_quick_share = client.post(
+            "/drive/share/open",
+            data={
+                "file_id": item["id"],
+                "folder": "notes",
+                "name": "网页填写名称",
+                "description": "网页填写的共享说明",
+            },
+            cookies=web_login.cookies,
+            follow_redirects=False,
+        )
+        check(
+            web_quick_share.status_code == 303
+            and web_quick_share.headers.get("location")
+            == drive_share_json["public_url"],
+            "提交共享信息后进入共享页面",
+        )
+        updated_drive_share = client.get(
+            f"/api/shares/{drive_share_json['id']}/manifest",
+            headers=drive_headers,
+        )
+        check(
+            updated_drive_share.status_code == 200
+            and updated_drive_share.json()["name"] == "网页填写名称",
+            "网页双击弹窗提交的共享信息已保存",
         )
         web_upload = client.post(
             "/drive/upload",
@@ -1017,6 +1100,91 @@ def main() -> int:
         share_logs = client.get(f"/admin/shares/{share_id}/logs", cookies=admin_login.cookies)
         check(share_logs.status_code == 200, "共享访问日志")
 
+        source_keys = {
+            row["object_key"]
+            for row in db.query_all(
+                "SELECT object_key FROM oss_objects WHERE share_id = ?",
+                (share_id,),
+            )
+        }
+        migration = migrate_oss_shares_to_drive(force=True)
+        migrated_drive = client.get("/api/drive", headers=demo_headers).json()
+        migrated_drive_paths = {row["path"] for row in migrated_drive["items"]}
+        migrated_keys = {
+            row["object_key"]
+            for row in db.query_all(
+                "SELECT object_key FROM drive_files WHERE owner_id = 2"
+            )
+        }
+        check(
+            migration["objects_seen"] == 2
+            and migration["copied_files"] == 2
+            and migrated_drive_paths
+            == {f"shared/{share_id}/docs/hello.txt", f"shared/{share_id}/data.csv"}
+            and len(migrated_keys) == 2
+            and all("drive-2" in key for key in migrated_keys),
+            "现有 OSS 共享文件实际复制到用户网盘",
+        )
+        check(
+            {
+                row["object_key"]
+                for row in db.query_all(
+                    "SELECT object_key FROM oss_objects WHERE share_id = ?",
+                    (share_id,),
+                )
+            }
+            == source_keys,
+            "复制到网盘后原共享对象保持不变",
+        )
+        rerun = migrate_oss_shares_to_drive(force=True)
+        rerun_drive = client.get("/api/drive", headers=demo_headers).json()
+        check(
+            rerun["copied_files"] == 0
+            and rerun["already_present"] == 2
+            and len(rerun_drive["items"]) == len(migrated_drive["items"]),
+            "OSS 共享复制到网盘可重复执行且不产生重复文件",
+        )
+        demo_web_login = client.post(
+            "/drive/login",
+            data={"username": "demo", "password": "demo1234"},
+            follow_redirects=False,
+        )
+        migrated_page = client.get(
+            "/drive",
+            cookies=demo_web_login.cookies,
+        )
+        check(
+            migrated_page.status_code == 200
+            and share["name"] in migrated_page.text
+            and 'name="folder_paths"' in migrated_page.text
+            and 'id="select-all"' in migrated_page.text
+            and "data-drive-select" in migrated_page.text
+            and "docs/hello.txt" not in migrated_page.text,
+            "同一共享的文件合并为文件夹并支持快捷勾选",
+        )
+        folder_share = client.post(
+            "/api/drive/share",
+            json={
+                "folder_paths": [f"shared/{share_id}"],
+                "name": "共享整个文件夹",
+            },
+            headers=demo_headers,
+        )
+        folder_share_json = folder_share.json()
+        folder_manifest = client.get(
+            f"/api/shares/{folder_share_json['id']}/manifest",
+            headers=demo_headers,
+        )
+        check(
+            folder_share.status_code == 200
+            and folder_share_json["file_count"] == 2
+            and {
+                item["path"] for item in folder_manifest.json()["files"]
+            }
+            == {"docs/hello.txt", "data.csv"},
+            "网盘文件夹勾选后可整体共享",
+        )
+
         reset = client.post(
             "/admin/users/2/reset-password",
             data={"new_password": "newdemo1234"},
@@ -1042,6 +1210,151 @@ def main() -> int:
         check(cancel.status_code == 200, "取消共享")
         invalid_manifest = client.get(f"/api/public/shares/{share['token']}/manifest")
         check(invalid_manifest.status_code == 404, "取消后公开 manifest 失效")
+        retained_drive = client.get("/api/drive", headers=new_demo_headers).json()
+        hello_row = next(
+            (row for row in retained_drive["items"] if row["path"].endswith("docs/hello.txt")),
+            None,
+        )
+        retained_download = (
+            client.get(
+                f"/api/drive/files/{hello_row['id']}/download",
+                headers=new_demo_headers,
+            )
+            if hello_row
+            else None
+        )
+        check(
+            retained_download is not None
+            and retained_download.status_code == 200
+            and retained_download.content == b"hello world",
+            "取消原共享后复制到网盘的文件仍可下载",
+        )
+
+        # ------------------------------------------------------------ 客户端管理后台 API
+        admin_api_login = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "Admin@12345"},
+            headers={"X-NexHub-Client-Version": "0.1.8"},
+        )
+        check(
+            admin_api_login.status_code == 200 and bool(admin_api_login.json().get("token")),
+            "管理员通过客户端接口登录",
+        )
+        admin_headers = auth(admin_api_login.json()["token"])
+
+        users_api = client.get("/api/admin/users", headers=admin_headers)
+        check(
+            users_api.status_code == 200
+            and any(item["username"] == "demo" for item in users_api.json().get("items", [])),
+            "管理员 API 获取用户列表",
+        )
+        check(
+            client.get("/api/admin/users", headers=new_demo_headers).status_code == 403,
+            "普通用户禁止访问管理员用户列表",
+        )
+
+        # 注册待审核用户并通过 API 审核
+        patch_manual = client.patch(
+            "/api/admin/settings",
+            json={"registration_auto_approve": False},
+            headers=admin_headers,
+        )
+        check(
+            patch_manual.status_code == 200
+            and patch_manual.json().get("registration_auto_approve") is False,
+            "管理员 API 关闭自动审核",
+        )
+        reg_api_pending = client.post(
+            "/api/auth/register",
+            json={"username": "api_pending", "password": "pending12345"},
+        )
+        api_pending_id = reg_api_pending.json()["user"]["id"]
+        approve_api = client.post(
+            f"/api/admin/users/{api_pending_id}/review",
+            json={"action": "approve"},
+            headers=admin_headers,
+        )
+        check(
+            approve_api.status_code == 200
+            and approve_api.json()["user"]["status"] == "approved",
+            "管理员 API 审核通过新用户",
+        )
+        client.patch(
+            "/api/admin/settings",
+            json={"registration_auto_approve": True},
+            headers=admin_headers,
+        )
+
+        # 调整用户个人空间配额并验证上传上限
+        demo_id = int(new_login.json()["user"]["id"])
+        quota_resp = client.patch(
+            f"/api/admin/users/{demo_id}/quota",
+            json={"quota_gb": 2.5},
+            headers=admin_headers,
+        )
+        check(
+            quota_resp.status_code == 200
+            and quota_resp.json()["user"]["oss_quota"] == int(2.5 * 1024 ** 3),
+            "管理员 API 调整用户个人空间配额",
+        )
+        demo_drive_after_quota = client.get("/api/drive", headers=new_demo_headers).json()
+        check(
+            demo_drive_after_quota["quota"] == int(2.5 * 1024 ** 3),
+            "个人网盘接口返回调整后的专属配额",
+        )
+        # 恢复默认配额
+        client.patch(
+            f"/api/admin/users/{demo_id}/quota",
+            json={"quota_gb": None},
+            headers=admin_headers,
+        )
+
+        # 查看用户文件并由管理员删除网盘文件
+        user_files_resp = client.get(
+            f"/api/admin/users/{demo_id}/files", headers=admin_headers
+        )
+        check(
+            user_files_resp.status_code == 200
+            and any(f["id"] == hello_row["id"] for f in user_files_resp.json().get("drive_files", [])),
+            "管理员 API 查看用户网盘文件与共享",
+        )
+        admin_del_file = client.delete(
+            f"/api/admin/drive-files/{hello_row['id']}", headers=admin_headers
+        )
+        check(admin_del_file.status_code == 200, "管理员 API 删除用户网盘文件")
+        user_files_after = client.get(
+            f"/api/admin/users/{demo_id}/files", headers=admin_headers
+        ).json()
+        check(
+            not any(f["id"] == hello_row["id"] for f in user_files_after.get("drive_files", [])),
+            "管理员删除文件后列表同步清理",
+        )
+
+        # 封号与解封（封号后现有 Token 立即失效）
+        ban_resp = client.post(
+            f"/api/admin/users/{demo_id}/toggle", headers=admin_headers
+        )
+        check(
+            ban_resp.status_code == 200 and ban_resp.json()["user"]["enabled"] is False,
+            "管理员 API 封禁用户账号",
+        )
+        check(
+            client.get("/api/auth/me", headers=new_demo_headers).status_code == 401,
+            "封禁后原登录 Token 立即失效",
+        )
+        unban_resp = client.post(
+            f"/api/admin/users/{demo_id}/toggle", headers=admin_headers
+        )
+        check(
+            unban_resp.status_code == 200 and unban_resp.json()["user"]["enabled"] is True,
+            "管理员 API 解封用户账号",
+        )
+
+        admin_shares_resp = client.get("/api/admin/shares", headers=admin_headers)
+        check(
+            admin_shares_resp.status_code == 200 and len(admin_shares_resp.json().get("items", [])) >= 1,
+            "管理员 API 获取全站共享列表",
+        )
 
         rotate = client.post(
             "/admin/settings/rotate-secret",

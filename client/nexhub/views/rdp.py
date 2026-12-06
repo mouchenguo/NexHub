@@ -27,6 +27,7 @@ from qfluentwidgets import (
 
 from ..file_utils import relative_time
 from ..services.rdp_service import RdpError, RdpHost
+from ..widgets.surface import GlassDialog
 from ..workers import FunctionWorker
 from ..widgets.common import (
     EmptyState,
@@ -41,7 +42,7 @@ from ..widgets.common import (
 from .base import BasePage
 
 
-class RdpHostDialog(QDialog):
+class RdpHostDialog(GlassDialog):
     def __init__(
         self,
         ctx,

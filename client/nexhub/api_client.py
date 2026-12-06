@@ -118,6 +118,69 @@ class ApiClient:
             "GET", "/api/admin/overview", params={"limit": int(limit)}
         )
 
+    def admin_list_users(self) -> dict:
+        return self._request("GET", "/api/admin/users")
+
+    def admin_review_user(self, user_id: int, action: str) -> dict:
+        return self._request(
+            "POST",
+            f"/api/admin/users/{int(user_id)}/review",
+            json={"action": action},
+        )
+
+    def admin_toggle_user(self, user_id: int) -> dict:
+        return self._request("POST", f"/api/admin/users/{int(user_id)}/toggle")
+
+    def admin_update_user_quota(self, user_id: int, quota_gb: float | None) -> dict:
+        return self._request(
+            "PATCH",
+            f"/api/admin/users/{int(user_id)}/quota",
+            json={"quota_gb": quota_gb},
+        )
+
+    def admin_reset_user_password(self, user_id: int, new_password: str) -> dict:
+        return self._request(
+            "POST",
+            f"/api/admin/users/{int(user_id)}/reset-password",
+            json={"new_password": new_password},
+        )
+
+    def admin_user_files(self, user_id: int) -> dict:
+        return self._request("GET", f"/api/admin/users/{int(user_id)}/files")
+
+    def admin_delete_drive_file(self, file_id: int) -> dict:
+        return self._request("DELETE", f"/api/admin/drive-files/{int(file_id)}")
+
+    def admin_list_shares(self, status: str = "", q: str = "") -> list[dict]:
+        params = {}
+        if status:
+            params["status"] = status
+        if q:
+            params["q"] = q
+        data = self._request("GET", "/api/admin/shares", params=params)
+        return data.get("items", data) if isinstance(data, dict) else data
+
+    def admin_cancel_share(self, share_id: int) -> dict:
+        return self._request("POST", f"/api/admin/shares/{int(share_id)}/cancel")
+
+    def admin_delete_share(self, share_id: int) -> dict:
+        return self._request("DELETE", f"/api/admin/shares/{int(share_id)}")
+
+    def admin_get_settings(self) -> dict:
+        return self._request("GET", "/api/admin/settings")
+
+    def admin_update_settings(self, payload: dict) -> dict:
+        return self._request("PATCH", "/api/admin/settings", json=payload)
+
+    def admin_logs(self, level: str = "", category: str = "", limit: int = 60) -> list[dict]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if level:
+            params["level"] = level
+        if category:
+            params["category"] = category
+        data = self._request("GET", "/api/admin/logs", params=params)
+        return data.get("items", data) if isinstance(data, dict) else data
+
     # ------------------------------------------------------------------ 共享
     def list_shares(self, scope: str = "public") -> list[dict]:
         data = self._request("GET", "/api/shares", params={"scope": scope})
@@ -163,6 +226,24 @@ class ApiClient:
             "POST",
             f"/api/drive/files/{file_id}/share",
             json={"name": name, "description": description},
+        )
+
+    def share_drive_items(
+        self,
+        file_ids: list[int],
+        folder_paths: list[str],
+        name: str = "",
+        description: str = "",
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/drive/share",
+            json={
+                "file_ids": file_ids,
+                "folder_paths": folder_paths,
+                "name": name,
+                "description": description,
+            },
         )
 
     def delete_drive_file(self, file_id: int) -> dict:

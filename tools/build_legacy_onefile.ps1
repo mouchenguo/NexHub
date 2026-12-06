@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version = ""
 )
 
@@ -58,6 +58,9 @@ if (-not (Test-Path $Legacy)) {
     throw "Missing legacy onefile output: $Legacy"
 }
 $Target = Join-Path $Dist "NexHub-v$Version.exe"
+if (Test-Path $Target) {
+    Remove-Item $Target -Force
+}
 Move-Item $Legacy $Target -Force
 Write-Host "Legacy onefile: $Target"
 Write-Host ("Size: {0:N1} MB" -f ((Get-Item $Target).Length / 1MB))

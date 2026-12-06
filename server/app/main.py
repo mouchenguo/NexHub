@@ -1,6 +1,7 @@
 """NexHub ECS 服务端入口。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from . import db
 from .common import client_ip
 from .compat import API_VERSION, MIN_CLIENT_VERSION, server_info
 from .config import settings
+from .drive_migration import MIGRATION_SETTING, migrate_oss_shares_to_drive
 from .oss_service import oss_service
 from .routers import (
     account,
@@ -34,14 +36,32 @@ from .update_apply import clear_pending
 logger = logging.getLogger("nexhub.server")
 
 
+def _report_migration_result(task: asyncio.Task) -> None:
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        logger.info("Drive migration task cancelled")
+    except Exception:
+        logger.exception("Drive migration task failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
     oss_service.restore_network()
+    migration_task = None
+    if db.get_setting(MIGRATION_SETTING) != "1":
+        migration_task = asyncio.create_task(
+            asyncio.to_thread(migrate_oss_shares_to_drive)
+        )
+        migration_task.add_done_callback(_report_migration_result)
+        app.state.drive_migration_task = migration_task
     clear_pending()
     app.state.started_at = datetime.now(timezone.utc)
     logger.info("NexHub server started, db=%s", settings.db_path)
     yield
+    if migration_task is not None and not migration_task.done():
+        migration_task.cancel()
     logger.info("NexHub server stopped")
 
 

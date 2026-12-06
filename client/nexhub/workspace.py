@@ -13,10 +13,10 @@ from typing import Any, Iterable
 
 PLUGIN_PAGE_PREFIX = "plugin:"
 
-# 固定项：永远显示，配置里即使写了也会被强制忽略。
-FIXED_PAGE_IDS: tuple[str, ...] = ("home", "settings")
+# 固定项：永远显示，配置里即使写了也会被强制忽略（设置已合并到左下角用户卡片）。
+FIXED_PAGE_IDS: tuple[str, ...] = ("home",)
 
-# 侧栏顺序：插件选项卡插在“插件广场”之后、“仪表盘/设置”之前。
+# 侧栏顺序：插件选项卡插在“插件广场”之后、“服务器管理”之前。
 PAGE_ORDER_BEFORE_PLUGINS: tuple[str, ...] = (
     "home",
     "my_shares",
@@ -24,10 +24,10 @@ PAGE_ORDER_BEFORE_PLUGINS: tuple[str, ...] = (
     "rdp",
     "plugin_market",
 )
-PAGE_ORDER_AFTER_PLUGINS: tuple[str, ...] = ("dashboard", "settings")
+PAGE_ORDER_AFTER_PLUGINS: tuple[str, ...] = ("dashboard",)
 
-# 固定在侧栏底部（头像之上）的页面。
-BOTTOM_PAGE_IDS: tuple[str, ...] = ("settings",)
+# 固定在侧栏底部（头像之上）的页面（设置已合并到用户卡片，此处为空）。
+BOTTOM_PAGE_IDS: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -48,12 +48,11 @@ PAGE_SPECS: tuple[PageSpec, ...] = (
     PageSpec("plugin_market", "插件广场", "SHOPPING_CART", "浏览、安装与更新插件"),
     PageSpec(
         "dashboard",
-        "仪表盘",
+        "服务器管理",
         "SPEED_HIGH",
-        "管理员专属的全局用量与日志",
+        "管理员专属：用户审核、封号、空间配额、文件清理与系统配置",
         admin_only=True,
     ),
-    PageSpec("settings", "设置", "SETTING", "服务器、主题与传输设置", fixed=True),
 )
 
 PAGE_SPECS_BY_ID: dict[str, PageSpec] = {spec.page_id: spec for spec in PAGE_SPECS}

@@ -31,13 +31,13 @@ from nexhub.theme import ThemeManager
 
 
 def _try_auto_login(config: AppConfig) -> dict | None:
-    """只有勾选“记住我”且凭证可解密时才自动登录。"""
-    if not config.remember_me or not config.credential_enc:
-        config.enter_demo()
+    """只有勾选“记住我”、未主动退出且凭证可解密时才自动登录。"""
+    if not config.remember_me or not config.auto_login_enabled or not config.credential_enc:
+        config.enter_demo(keep_remembered=True)
         return None
     credentials = CredentialStore.load(config.credential_enc)
     if credentials is None:
-        config.enter_demo()
+        config.enter_demo(keep_remembered=True)
         return None
     client = ApiClient(config)
     try:
@@ -61,13 +61,20 @@ def _try_auto_login(config: AppConfig) -> dict | None:
     user = result.get("user", {})
     config.token = str(result.get("token", ""))
     if not config.token:
-        config.enter_demo()
+        config.enter_demo(keep_remembered=True)
         return None
     config.username = str(user.get("username", credentials[0]))
     config.display_name = str(user.get("display_name") or config.username)
     config.role = str(user.get("role", "user"))
     config.demo_mode = False
     config.remember_me = True
+    config.auto_login_enabled = True
+    config.saved_account = {
+        "username": config.username,
+        "display_name": config.display_name,
+        "role": config.role,
+        "server_url": config.server_url,
+    }
     config.save()
     return result
 

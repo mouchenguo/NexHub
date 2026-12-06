@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from .. import db
-from ..common import client_ip, global_oss_used, quota_bytes
+from ..common import GIB, client_ip, global_oss_used, quota_bytes, user_oss_used
 from ..config import settings
 from ..deps import ADMIN_COOKIE, admin_page_user, issue_token
 from ..nps_service import active_temp_tunnels, check_status, get_config as get_nps_config, save_config as save_nps_config
@@ -214,13 +214,16 @@ def admin_users(request: Request, admin: dict = Depends(admin_page_user)):
     context = _base_context(admin, "users", "用户管理")
     rows = db.query_all(
         "SELECT u.*, "
-        "COALESCE((SELECT SUM(total_size) FROM shares s WHERE s.owner_id = u.id "
-        "AND s.storage_type = 'oss' AND s.status = 'active'), 0) AS oss_used, "
-        "(SELECT COUNT(*) FROM shares s WHERE s.owner_id = u.id) AS share_count "
+        "(SELECT COUNT(*) FROM shares s WHERE s.owner_id = u.id) AS share_count, "
+        "(SELECT COUNT(*) FROM drive_files d WHERE d.owner_id = u.id) AS drive_count "
         "FROM users u "
         "ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 2 ELSE 1 END, "
         "u.created_at DESC"
     )
+    for row in rows:
+        uid = int(row["id"])
+        row["oss_used"] = user_oss_used(uid)
+        row["oss_quota"] = quota_bytes(uid)
     pending = db.query_one(
         "SELECT COUNT(*) AS count FROM users WHERE status = ?", (STATUS_PENDING,)
     )
@@ -238,6 +241,46 @@ def admin_users(request: Request, admin: dict = Depends(admin_page_user)):
     return render(request, "admin/users.html", context)
 
 
+@router.post("/admin/users/{user_id}/quota")
+def admin_user_quota(
+    user_id: int,
+    request: Request,
+    quota_gb: str = Form(default=""),
+    admin: dict = Depends(admin_page_user),
+):
+    target = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
+    if not target:
+        return _redirect("/admin/users", "用户不存在", "error")
+    raw = quota_gb.strip()
+    if not raw or raw == "0":
+        db.execute("UPDATE users SET oss_quota_bytes = NULL WHERE id = ?", (user_id,))
+        msg = f"已恢复 {target['username']} 跟随全站默认配额"
+    else:
+        try:
+            gb_val = float(raw)
+        except ValueError:
+            return _redirect("/admin/users", "空间配额请输入数字（GB）", "error")
+        if gb_val < 0:
+            return _redirect("/admin/users", "空间配额不能为负数", "error")
+        if gb_val == 0:
+            db.execute("UPDATE users SET oss_quota_bytes = NULL WHERE id = ?", (user_id,))
+            msg = f"已恢复 {target['username']} 跟随全站默认配额"
+        else:
+            db.execute(
+                "UPDATE users SET oss_quota_bytes = ? WHERE id = ?",
+                (int(round(gb_val * GIB)), user_id),
+            )
+            msg = f"已调整 {target['username']} 空间上限为 {gb_val:.2f} GB"
+    db.log_event(
+        "warning",
+        "admin",
+        msg,
+        user_id=admin["id"],
+        ip=client_ip(request),
+    )
+    return _redirect("/admin/users", msg)
+
+
 @router.post("/admin/users/{user_id}/toggle")
 def admin_toggle_user(
     user_id: int,
@@ -252,7 +295,13 @@ def admin_toggle_user(
     if target.get("role") == "admin":
         return _redirect("/admin/users", "管理员账号请通过数据库或 CLI 调整", "error")
     new_state = 0 if target["enabled"] else 1
-    db.execute("UPDATE users SET enabled = ? WHERE id = ?", (new_state, user_id))
+    if new_state == 0:
+        db.execute(
+            "UPDATE users SET enabled = 0, session_version = session_version + 1 WHERE id = ?",
+            (user_id,),
+        )
+    else:
+        db.execute("UPDATE users SET enabled = 1 WHERE id = ?", (user_id,))
     db.log_event(
         "warning" if new_state == 0 else "info",
         "admin",

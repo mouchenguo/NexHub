@@ -115,6 +115,16 @@ a { color: inherit; }
     outline: none; font: inherit; font-size: 12.5px;
 }
 .search:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47, 111, 228, .1); }
+.pub-crumbs {
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    padding: 0 22px 12px; color: var(--muted); font-size: 12px;
+}
+.pub-crumbs button {
+    width: 30px; height: 28px; border: 1px solid var(--line);
+    border-radius: 7px; background: #fff; color: var(--accent); cursor: pointer;
+}
+.pub-crumbs a { color: var(--accent); text-decoration: none; }
+.pub-crumbs strong { color: var(--text); }
 .file-row {
     display: grid; grid-template-columns: minmax(0, 1fr) 100px 72px;
     align-items: center; gap: 12px;
@@ -133,6 +143,9 @@ a { color: inherit; }
     display: grid; place-items: center; flex: 0 0 auto;
 }
 .file-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-name a { color: var(--text); text-decoration: none; font-weight: 600; }
+.file-name a:hover { color: var(--accent); }
+.file-name small { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
 .file-size { color: var(--muted); font-size: 12px; text-align: right; }
 .file-action { text-align: right; }
 .download-btn {

@@ -9,6 +9,7 @@ from .api_client import ApiClient
 from .compat import FEATURE_PROFILE_UPDATE, ServerCompatibility
 from .config import AppConfig
 from .embedded_server import EmbeddedServer
+from .paths import remembered_avatar_path
 from .services.demo_store import DemoStore
 from .services.credential_store import CredentialStore
 from .services.device_service import DeviceService
@@ -95,6 +96,27 @@ class AppContext(QObject):
     def navigate(self, page_id: str) -> None:
         if self.main_window:
             self.main_window.navigate(page_id)
+
+    def open_account_panel(self) -> None:
+        if self.main_window:
+            self.main_window.open_account_panel()
+
+    def open_settings(self, section: str = "general") -> None:
+        if self.main_window:
+            self.main_window.open_settings(section)
+
+    def choose_avatar(self) -> None:
+        if self.main_window:
+            self.main_window.choose_avatar()
+
+    def change_nickname(self) -> None:
+        if self.main_window:
+            self.main_window.change_nickname()
+
+    def avatar_pixmap(self) -> object:
+        if self.main_window:
+            return self.main_window.avatar_pixmap()
+        return None
 
     # ------------------------------------------------------------------ 工作空间
     def save_workspace(self) -> None:
@@ -204,6 +226,12 @@ class AppContext(QObject):
         user = result.get("user", {}) if isinstance(result, dict) else {}
         updated = str(user.get("display_name") or display_name)
         self.config.display_name = updated
+        if (
+            self.config.remember_me
+            and isinstance(self.config.saved_account, dict)
+            and self.config.saved_account.get("username") == self.config.username
+        ):
+            self.config.saved_account["display_name"] = updated
         self.config.save()
         self.profile_changed.emit(user)
         return result
@@ -234,16 +262,37 @@ class AppContext(QObject):
         compatibility = self.apply_server_compat(compat_payload)
         if compatibility.client_too_old:
             raise ValueError(compatibility.error)
-        credential_enc = CredentialStore.save(username, password) if remember else ""
+        uname = str(user.get("username", username))
+        dname = str(user.get("display_name") or uname)
+        urole = str(user.get("role", "user"))
+        prev_saved_user = str((self.config.saved_account or {}).get("username") or "")
+        credential_enc = CredentialStore.save(uname, password) if remember else ""
         self.config.token = token
-        self.config.username = str(user.get("username", username))
-        self.config.display_name = str(
-            user.get("display_name") or self.config.username
-        )
-        self.config.role = str(user.get("role", "user"))
+        self.config.username = uname
+        self.config.display_name = dname
+        self.config.role = urole
         self.config.demo_mode = False
         self.config.remember_me = bool(remember)
+        self.config.auto_login_enabled = bool(remember)
         self.config.credential_enc = credential_enc
+        if remember:
+            self.config.saved_account = {
+                "username": uname,
+                "display_name": dname,
+                "role": urole,
+                "server_url": self.config.server_url,
+            }
+            if prev_saved_user and prev_saved_user != uname:
+                try:
+                    remembered_avatar_path().unlink(missing_ok=True)
+                except OSError:
+                    pass
+        else:
+            self.config.saved_account = {}
+            try:
+                remembered_avatar_path().unlink(missing_ok=True)
+            except OSError:
+                pass
         # 登录后角色可能从普通用户变为管理员：仪表盘选项卡随之出现
         self.workspace.set_admin(self.config.role == "admin")
         self.workspace.normalize(self.plugins.installed_ids())
@@ -261,10 +310,26 @@ class AppContext(QObject):
     def _sync_plugin_theme(self, _theme: str) -> None:
         self.plugin_processes.set_theme(self.theme.effective_theme)
 
+    def quick_login_remembered(self) -> dict:
+        """使用本机 DPAPI 保存的唯一记住账号执行一键登录。"""
+        if not self.config.remember_me or not self.config.credential_enc:
+            raise ValueError("当前没有已记住的账号")
+        creds = CredentialStore.load(self.config.credential_enc)
+        if creds is None:
+            self.config.clear_remembered_account()
+            raise ValueError("保存的登录凭据已失效，请重新输入密码登录")
+        saved_url = str((self.config.saved_account or {}).get("server_url") or "").strip()
+        if saved_url:
+            self.config.server_url = saved_url
+        return self.login(creds[0], creds[1], remember=True)
+
+    def forget_remembered_account(self) -> None:
+        self.config.clear_remembered_account()
+
     def logout(self) -> None:
-        """停止心跳并立即回到演示模式。"""
+        """停止心跳并回到演示模式；若已勾选记住我，保留快捷登录卡片。"""
         self.devices.stop()
-        self.config.enter_demo()
+        self.config.enter_demo(keep_remembered=True)
         self.apply_server_compat({})
         # 退出登录即失去管理员身份，仪表盘选项卡需要立即移除
         self.workspace.set_admin(False)

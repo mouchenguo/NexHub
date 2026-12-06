@@ -11,7 +11,8 @@
 
 客户端（Windows 桌面端）不在此文档的部署范围内。
 
-> 推荐生产环境：**Ubuntu 22.04 / 24.04 + Nginx + systemd + HTTPS**，后端只监听 `127.0.0.1:8000`，由 Nginx 对外提供 `80/443`。  
+> 当前生产拓扑：**Ubuntu 22.04 / 24.04 + systemd + FastAPI 直连 80**。
+> Nginx 只预装、不启动；后续需要 HTTPS 时再反向代理 80/443。
 > 本文以 Ubuntu 为例；Windows 本机快速启动见文末。
 
 ## 1. 部署前准备
@@ -48,10 +49,10 @@ hub.example.com
 | 22 | SSH | 仅管理 IP |
 | 80 | HTTP / ACME 证书 | 是 |
 | 443 | HTTPS | 是 |
-| 8000 | FastAPI 内部端口 | **否**，只监听 127.0.0.1 |
+| 80 | FastAPI 公网 HTTP 端口 | **是** |
 | 8024 | nps Bridge（可选） | 仅需要临时穿透/RDP 隧道时开放 |
 
-如果使用阿里云/腾讯云安全组，请在安全组中放行 `80/443`；`8000` 不要放行到公网。
+如果使用阿里云/腾讯云安全组，请在安全组中放行 `80/443`。
 
 ### 1.3 可选组件
 
@@ -168,7 +169,7 @@ sudo -u nexhub nano .env
 ```dotenv
 # 只监听内网，由 Nginx 反向代理
 NEXHUB_HOST=127.0.0.1
-NEXHUB_PORT=8000
+NEXHUB_PORT=18000
 
 # 数据和 SQLite 放到独立目录，便于备份和升级
 NEXHUB_DATA_DIR=/var/lib/nexhub
@@ -225,7 +226,7 @@ openssl rand -hex 32
 
 ### 4.2 几个配置的注意事项
 
-- `NEXHUB_COOKIE_SECURE=true` 只适用于 HTTPS。如果先用 `http://IP:8000` 测试，请暂时设为 `false`，否则管理后台 Cookie 可能无法保存。
+- `NEXHUB_COOKIE_SECURE=true` 只适用于 HTTPS。当前使用 `http://IP` 时必须设为 `false`，否则管理后台 Cookie 可能无法保存。
 - `NEXHUB_WEB_BASE` 用于生成 `/s/<token>` 分享链接。生产环境建议固定填写 HTTPS 域名。
 - `NEXHUB_DATA_DIR` 一旦使用后不要随意修改，否则会出现“数据还在、但服务读不到”的情况。
 - `NEXHUB_ADMIN_PASSWORD` 和 `NEXHUB_DEMO_PASSWORD` 只在数据库第一次初始化时生效；已有数据库不会因为改 `.env` 自动改密码。
@@ -233,7 +234,7 @@ openssl rand -hex 32
 - `NEXHUB_UPDATE_FEED` 默认读取 GitHub Releases API，管理后台「系统设置 → 服务端检查更新」会用它比较版本。无法访问 GitHub 时，可改成镜像地址或兼容 `latest.json` 的更新源。检查只做版本提示，不会自动升级服务端。
 - `NEXHUB_WEB_BASE`、OSS 配额和 nps 配置在第一次初始化时也会写入数据库；之后应优先在管理后台的 `/admin/settings`、`/admin/oss` 或 `/admin/nps` 修改。
 - 如果在管理后台执行过「轮换密钥」，数据库中的 `jwt_secret` 会优先于 `.env` 的 `NEXHUB_SECRET_KEY`。
-- 生产环境不要把 `NEXHUB_HOST` 设置成 `0.0.0.0` 后直接暴露 `8000`，推荐使用本文的 Nginx 方案。
+- 当前由 FastAPI 直接监听 `0.0.0.0:80`；Nginx 保持停用。启用 HTTPS 时再调整端口并配置 Nginx。
 
 ### 4.3 数据目录权限
 
@@ -261,13 +262,13 @@ sudo chmod 750 /var/lib/nexhub
 
 ```bash
 cd /opt/nexhub/server
-sudo -u nexhub .venv/bin/python run.py --host 127.0.0.1 --port 8000
+sudo -u nexhub .venv/bin/python run.py --host 0.0.0.0 --port 80
 ```
 
 看到 Uvicorn 启动日志后，在服务器上执行：
 
 ```bash
-curl http://127.0.0.1:8000/api/health
+curl http://127.0.0.1/api/health
 ```
 
 正常返回示例：
@@ -285,7 +286,7 @@ curl http://127.0.0.1:8000/api/health
 
 首次登录后请立即：
 
-1. 打开 `http://127.0.0.1:8000/admin`（正式环境使用 HTTPS 域名）；
+1. 打开 `http://127.0.0.1/admin`；
 2. 使用管理员账号登录；
 3. 在「用户管理」中重置管理员密码；
 4. 确认演示账号是否需要保留，不需要可在管理后台禁用。
@@ -311,7 +312,9 @@ Group=nexhub
 WorkingDirectory=/opt/nexhub/server
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/nexhub/server/.venv/bin/python /opt/nexhub/server/run.py --host 127.0.0.1 --port 8000
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStart=/opt/nexhub/server/.venv/bin/python /opt/nexhub/server/run.py --host 0.0.0.0 --port 80
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
@@ -345,7 +348,9 @@ sudo systemctl start nexhub
 
 > 建议只运行一个 Uvicorn 进程。SQLite 数据库、临时文件和进程内 OSS 锁都适合单进程部署；不要额外加 `--workers`。
 
-## 7. 配置 Nginx 和 HTTPS
+## 7. Nginx 兼容入口与 HTTPS
+
+> 安装脚本会自动配置 Nginx，让 FastAPI 仅在 `127.0.0.1:18000` 内部监听；Nginx 同时通过 `80` 和新入口 `8000` 反向代理。旧客户端继续使用 `8000`，新版客户端使用 `80`。
 
 ### 7.1 创建站点
 
@@ -353,18 +358,19 @@ sudo systemctl start nexhub
 sudo tee /etc/nginx/sites-available/nexhub >/dev/null <<'EOF'
 server {
     listen 80;
+    listen 8000;
     server_name hub.example.com;
 
     # 单文件上限为 5GB，给请求体留一点余量
     client_max_body_size 5120m;
 
     location / {
-        proxy_pass http://127.0.0.1:8000;
+        proxy_pass http://127.0.0.1:18000;
         proxy_http_version 1.1;
 
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
         # 大文件上传/下载：关闭代理缓冲，避免把文件堆在 Nginx
@@ -429,7 +435,7 @@ location /admin {
     allow 203.0.113.10;
     deny all;
 
-    proxy_pass http://127.0.0.1:8000;
+    proxy_pass http://127.0.0.1:18000;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -450,7 +456,8 @@ Ubuntu 使用 UFW：
 
 ```bash
 sudo ufw allow OpenSSH
-sudo ufw allow 'Nginx Full'
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
 # 只有使用 nps 临时穿透/RDP 隧道时才需要
 sudo ufw allow 8024/tcp
 sudo ufw enable
@@ -462,7 +469,7 @@ sudo ufw status
 - `22`：SSH，建议限制来源 IP
 - `80/443`：Web 和 HTTPS
 - `8024`：nps Bridge，按需开放
-- **不要**对公网放行 `8000`
+- 为兼容尚未升级的客户端，暂时对公网保留 `8000`；等旧客户端全部升级后再关闭
 
 ## 9. 配置阿里云 OSS（可选）
 
@@ -589,7 +596,7 @@ NPC 保存的是 `C:\Program Files\npc\conf\npc.conf` 中 `[common]` 的 `server
 协议：HTTPS
 ```
 
-不要填写内部端口 `8000`，除非你明确在用本机/内网直连。保存后点击左下角「请登录」，在居中的内嵌面板中登录或注册；登录面板也可以直接配置 IP、端口和 HTTP/HTTPS。默认需要管理员在 `/admin/users` 中通过注册申请。
+HTTP 默认端口填写 `80`，也可以留空使用默认值。保存后点击左下角「请登录」，在居中的内嵌面板中登录或注册；登录面板也可以直接配置 IP、端口和 HTTP/HTTPS。默认需要管理员在 `/admin/users` 中通过注册申请。
 
 登录后打开「设置 → NPC 与内网穿透」，点击「一键自动配置 NPC」：客户端会请求 ECS 创建/复用当前设备的 NPS 客户端和 TCP 隧道，自动安装 NPC、写入本机 `npc.conf`、重启 NPC 服务，并在界面显示分配到的公网 RDP 地址。首次操作需要 Windows 管理员授权。
 
@@ -668,7 +675,7 @@ sudo systemctl restart nexhub
 升级后检查：
 
 ```bash
-curl http://127.0.0.1:8000/api/health
+curl http://127.0.0.1/api/health
 sudo journalctl -u nexhub -n 100 --no-pager
 ```
 
@@ -678,7 +685,7 @@ sudo journalctl -u nexhub -n 100 --no-pager
 
 | 现象 | 常见原因 | 处理 |
 | --- | --- | --- |
-| Nginx 返回 502 | 后端未启动，或端口不是 8000 | `systemctl status nexhub`；`curl 127.0.0.1:8000/api/health` |
+| 网站不可访问 | 后端未启动或 80 端口被占用 | `systemctl status nexhub`；`ss -ltnp 'sport = :80'`；`curl 127.0.0.1/api/health` |
 | 上传大文件返回 413 | Nginx 请求体上限太小 | 设置 `client_max_body_size 5120m;` 并 reload |
 | 管理后台登录后马上掉线 | HTTPS 下 Cookie 设置不匹配 | HTTPS 设置 `NEXHUB_COOKIE_SECURE=true`；HTTP 测试时设 `false` |
 | 修改 `.env` 后配置没变 | 域名/配额/nps 在首次初始化时已写入数据库；OSS 凭证在启动时读取 | 在管理后台修改；OSS 修改后重启后端；不要重复初始化数据库 |
@@ -701,7 +708,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 notepad .env
-python run.py --host 0.0.0.0 --port 8000
+python run.py --host 0.0.0.0 --port 80
 ```
 
 如果 PowerShell 禁止执行激活脚本：
@@ -714,16 +721,16 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 验证：
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8000/api/health
+Invoke-RestMethod http://127.0.0.1/api/health
 ```
 
 客户端服务器地址可填：
 
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1
 ```
 
-局域网其他电脑访问时，使用这台电脑的局域网 IP，并在 Windows 防火墙放行 `8000`。这只是开发/内网用法，不建议直接把 `8000` 暴露到公网。
+局域网其他电脑访问时，使用这台电脑的局域网 IP，并在 Windows 防火墙放行 `80`。
 
 Windows 生产部署建议使用 Linux ECS + Nginx + HTTPS；RDP 由客户端调用系统原生 mstsc.exe，服务端不保存 RDP 凭据。
 
@@ -738,7 +745,7 @@ Windows 生产部署建议使用 Linux ECS + Nginx + HTTPS；RDP 由客户端调
 - [ ] systemd 已 `enable`，服务异常会自动重启
 - [ ] Nginx 已配置 `client_max_body_size`、流式代理和超时
 - [ ] HTTPS 证书有效，`NEXHUB_COOKIE_SECURE=true`
-- [ ] 公网未开放 `8000`，`/admin` 有 IP 白名单或 VPN 保护
+- [ ] Nginx 已安装但未启动，`/admin` 有 IP 白名单或 VPN 保护
 - [ ] OSS Bucket 为私有，使用 RAM 子账号且权限最小化
 - [ ] 数据库、头像、`.env` 已纳入备份
 - [ ] 登录、发布、下载、头像上传、昵称修改、管理员重置密码均已测试

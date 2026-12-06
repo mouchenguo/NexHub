@@ -47,14 +47,37 @@
         <div class="files-head">
             <div>
                 <h2>共享文件</h2>
-                <p>点击文件右侧按钮即可下载</p>
+                <p>点击文件夹进入下一级，文件可单独下载</p>
             </div>
             <input id="file-search" class="search" type="search" placeholder="筛选文件名...">
+        </div>
+        <div class="pub-crumbs">
+            <button type="button" onclick="history.back()" title="后退">←</button>
+            <button type="button" onclick="history.forward()" title="前进">→</button>
+            {% for crumb in breadcrumbs %}
+                {% if not loop.last %}
+                    <a href="/s/{{ share.token }}{% if crumb.path %}?folder={{ crumb.path | urlencode }}{% endif %}">{{ crumb.name }}</a>
+                    <span>/</span>
+                {% else %}
+                    <strong>{{ crumb.name }}</strong>
+                {% endif %}
+            {% endfor %}
         </div>
         <div class="file-table">
             <div class="file-row file-header">
                 <span>文件</span><span>大小</span><span></span>
             </div>
+            {% for folder in folders %}
+            <div class="file-row folder-row">
+                <span class="file-name">
+                    <i>▰</i>
+                    <a href="/s/{{ share.token }}?folder={{ folder.path | urlencode }}">{{ folder.name }}</a>
+                    <small>{{ folder.count }} 个文件</small>
+                </span>
+                <span class="file-size">{{ folder.size | filesize }}</span>
+                <span class="file-action"><a class="download-btn" href="/s/{{ share.token }}?folder={{ folder.path | urlencode }}">打开</a></span>
+            </div>
+            {% endfor %}
             {% for file in files %}
             <div class="file-row" data-name="{{ file.path | lower }}">
                 <span class="file-name"><i>▧</i><span>{{ file.path }}</span></span>
@@ -75,7 +98,7 @@
             <h3>需要下载全部文件？</h3>
             <p>可逐个点击下载，或使用桌面客户端登录后选择性批量下载。</p>
         </div>
-        <span class="muted">{{ total_size | filesize }} · {{ files | length }} 个文件</span>
+        <span class="muted">{{ total_size | filesize }} · {{ share.file_count }} 个文件</span>
     </section>
 
     <footer class="share-foot">

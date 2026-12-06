@@ -7,18 +7,18 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 **Fluent Design · 默认深色主题 · FluentWindow 可折叠侧边栏 · 圆角卡片 · 深浅主题一键切换 · OSS 密钥只存在 ECS 后端**
 
 [![GitHub Release](https://img.shields.io/github/v/release/mouchenguo/NexHub?include_prereleases&label=release)](https://github.com/mouchenguo/NexHub/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](https://github.com/mouchenguo/NexHub/releases/tag/v0.1.8)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](https://github.com/mouchenguo/NexHub/releases/tag/v0.1.9-beta)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)](https://www.python.org/)
 
 ## 下载
 
 | 文件 | 说明 |
 | --- | --- |
-| [`NexHub-Setup-0.1.8.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-Setup-0.1.8.exe) | Windows 10 / 11 x64 安装包（推荐） |
-| [`NexHub-v0.1.8-win64.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-v0.1.8-win64.zip) | onedir 便携版 |
-| [`NexHub-v0.1.8.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-v0.1.8.exe) | 旧客户端单文件回退（优化后 onefile） |
-| [`NexHub-Server-Deploy.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-Server-Deploy.zip) | 服务端一键部署包（含安装脚本） |
-| [`NexHub-Server-Bundle.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.8/NexHub-Server-Bundle.zip) | 仅服务端程序包，适合手动升级 |
+| [`NexHub-Setup-0.1.9-beta.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-Setup-0.1.9-beta.exe) | Windows 10 / 11 x64 安装包（推荐） |
+| [`NexHub-v0.1.9-beta-win64.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-v0.1.9-beta-win64.zip) | onedir 便携版 |
+| [`NexHub-v0.1.9-beta.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-v0.1.9-beta.exe) | 旧客户端单文件回退（优化后 onefile） |
+| [`NexHub-Server-Deploy.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-Server-Deploy.zip) | 服务端一键部署包（含安装脚本） |
+| [`NexHub-Server-Bundle.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-Server-Bundle.zip) | 仅服务端程序包，适合手动升级 |
 
 > GitHub Release 同时保留安装包、onedir 便携版和旧客户端单文件回退资产；旧客户端通过 `latest.json` 继续获得优化后的单文件 exe。
 
@@ -28,13 +28,13 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 
 | 入口 | 地址 | 说明 |
 | --- | --- | --- |
-| 主站 / 产品介绍 | `http://47.108.130.177:8000/nexhub` | 访问根路径 `/` 自动跳转到这里 |
-| 网页版我的网盘 | `http://47.108.130.177:8000/drive` | 客户端同款账号登录，网页管理文件、上传与创建分享链接 |
-| 客户端下载 | `http://47.108.130.177:8000/nexhub/downloads` | 只展示客户端、服务端部署包和校验信息 |
+| 主站 / 产品介绍 | `http://47.108.130.177/nexhub` | 访问根路径 `/` 自动跳转到这里 |
+| 网页版我的网盘 | `http://47.108.130.177/drive` | 客户端同款账号登录，网页管理文件、上传与创建分享链接 |
+| 客户端下载 | `http://47.108.130.177/nexhub/downloads` | 只展示客户端、服务端部署包和校验信息 |
 | 插件广场介绍 | `http://47.108.130.177:8001/nexhub` | 独立插件系统的介绍页 |
 | 插件广场 | `http://47.108.130.177:8001/nexhub/plugin` | 浏览、下载、上传插件 |
 | 插件审核 | `http://127.0.0.1:8001/nexhub/plugin/review`（SSH 隧道） | 默认只允许服务器本机访问；密码文件为 `/opt/nexhub/plugin-market/review_password.txt` |
-| 管理后台 | `http://47.108.130.177:8000/admin` | 主站右上角和页脚只保留小入口 |
+| 管理后台 | `http://47.108.130.177/admin` | 主站右上角和页脚只保留小入口 |
 
 旧的 `/downloads/latest.json` 仍保留兼容路由，已经安装的客户端检查更新不会失效；新的下载页使用 `/nexhub/downloads`。
 
@@ -85,7 +85,7 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 - **单实例运行**：重复启动不会创建新窗口，而是通过本地 IPC 唤起已有实例（包括已关闭窗口并隐藏到托盘的情况）。
 - **窗口行为**：最小化保留在任务栏；点击关闭按钮才隐藏到托盘；托盘菜单仅保留「显示 NexHub / 退出 NexHub」。设置 → 启动可开启开机自启，自启时只驻留托盘。
 - **安装布局**：正式安装包使用 Inno Setup 安装到 `C:\Program Files\NexHub`，程序采用 onedir 拆分文件；配置、日志、插件和演示数据保留在 `%APPDATA%\NexHub`，避免向 Program Files 写入用户数据。
-- **检查更新与下载页**：设置 → 关于与本地数据 → 检查更新，读取并验证 `服务器地址/downloads/latest.json` 的 Ed25519 签名；启动后登录状态会自动检查一次。新版本优先下载 Inno Setup 安装包并安装到 `Program Files`，旧版客户端仍使用 `download_url` 指向的单文件 exe 过渡。当前版本 `v0.1.8`。
+- **检查更新与下载页**：设置 → 关于与本地数据 → 检查更新，读取并验证 `服务器地址/downloads/latest.json` 的 Ed25519 签名；启动后自动检查一次。新版本优先下载 Inno Setup 安装包并安装到 `Program Files`，旧版客户端仍使用 `download_url` 指向的单文件 exe 过渡。当前最新客户端与服务端均为 `v0.1.9-beta` 预发行版。
 - **主页**：工作空间唯一固定入口，汇总账号/连接状态与侧栏项数；「功能导航」列出全部内置功能与已安装插件，标出「已显示 / 已隐藏 / 插件未加载」并支持一键恢复选项卡；底部提供「添加选项卡」「打开插件广场」，管理员额外可打开网页后台。
 - **仪表盘（管理员专属）**：全站用量（OSS 已用/配额/占比、活跃共享、累计下载、注册与待审核用户）、最近 30 条服务端系统日志、网页后台入口。普通用户看不到该页，接口调用返回 `403`。
 - **一键共享**：
@@ -95,7 +95,7 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
   - 临时共享自动启动内嵌 FastAPI（`127.0.0.1:8765`）并注册 token，关闭软件/取消共享即失效；
   - OSS 上传/删除全部由 ECS 后端代理，客户端**不保存任何 OSS 密钥**；
   - 发布完成后可复制网页端分享链接。
-- **我的网盘**：把文件上传到服务器 OSS（网盘），列表显示大小/上传时间，可直接「共享」「删除」；顶部两个按钮分别是「上传文件至网盘」与「共享文件」。共享对话框勾选「同时上传到我的网盘」时：临时穿透会额外上传一份到网盘，OSS 长期共享复用同一次上传（不会重复占用流量与配额）。
+- **我的网盘**：把文件上传到服务器 OSS（网盘），按文件夹组织文件并显示大小/上传时间；文件夹使用 Explorer 式交互，双击进入、面包屑返回、右键打开或刷新。双击文件或选择右键「共享」会先打开共享信息窗口，填写名称和说明后再创建共享页。共享对话框勾选「同时上传到我的网盘」时：临时穿透会额外上传一份到网盘，OSS 长期共享复用同一次上传（不会重复占用流量与配额）。服务端首次升级时会把现有 OSS 共享文件实际复制到发布者网盘的 `shared/<共享ID>/原路径`，原共享继续保留。
 - **共享广场**：卡片网格、搜索、排序、目录树浏览、勾选部分文件、自定义保存路径、流式下载与进度显示。
 - **RDP 主机**：本地保存主机名称、IP/域名、端口、用户名、加密密码和备注；新增/编辑/删除；一键调用 Windows 原生 `mstsc.exe`，优先生成临时 `.rdp` 文件并在会话结束后清理；支持勾选 NPS 隧道并使用 NPC 配置中的 RDP 隧道地址。
 - **工作空间（安装 ≠ 加载）**：插件「安装」只写入插件包，不再自动出现在侧栏；安装完成后询问「添加到工作空间」。侧栏由 `WorkspaceRegistry` 动态生成：主页与设置固定常显，我的共享/共享广场/RDP 主机/插件广场按需隐藏，插件选项卡仅对“已加载”插件出现。「添加选项卡」弹窗统一用勾选框控制内置页面与插件（勾选 = 加入工作空间，插件行右侧图标用于卸载）；插件页提供 manifest 快捷控件与实时指标，真正的插件 UI 仍在独立进程中运行。隐藏页面只移出侧栏，页面实例保留（滚动位置与输入不丢）。
@@ -251,7 +251,7 @@ NexHub/
 
 - Windows 10 / 11（客户端；RDP 连接依赖系统自带 mstsc.exe）
 - Python 3.10+（本项目在 **Python 3.14.2 + PyQt6 6.11 + PyQt6-Fluent-Widgets 1.11.3** 下完成联调）
-- ECS：可运行 Python；生产环境用 Nginx/Caddy 反向代理，公网开放 80/443，8000 仅内网监听，nps 8024 按需开放
+- ECS：可运行 Python；FastAPI 直接监听公网 80，Nginx 仅预装备用、不启动，后续配置 HTTPS 时再启用，nps 8024 按需开放
 - 可选：阿里云 OSS Bucket；nps 服务端
 
 > 依赖许可：PyQt6 与 PyQt6-Fluent-Widgets 均为 GPLv3 / 商业双许可。若计划闭源分发客户端，请遵守 GPLv3 或购买对应商业授权。
@@ -265,14 +265,14 @@ cd D:\Code\Project\NexHub\server
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 # 编辑 .env：修改管理员密码、NEXHUB_SECRET_KEY、OSS 配置、域名等
-python run.py --host 0.0.0.0 --port 8000
+python run.py --host 0.0.0.0 --port 80
 ```
 
 打开：
 
-- 管理后台：`http://<ECS_IP>:8000/admin`
-- 健康检查：`http://<ECS_IP>:8000/api/health`
-- OpenAPI 文档：`http://<ECS_IP>:8000/api/docs`
+- 管理后台：`http://<ECS_IP>/admin`
+- 健康检查：`http://<ECS_IP>/api/health`
+- OpenAPI 文档：`http://<ECS_IP>/api/docs`
 
 首次初始化会创建：
 
@@ -293,7 +293,7 @@ python main.py
 # 或者双击 run_client.bat
 ```
 
-客户端启动后默认进入预览模式。先在「设置 → ECS 服务器」填写服务器 IP/域名与端口（如 `127.0.0.1`、`8000`），在下方选择 HTTP 或 HTTPS；也可以直接在登录面板中配置，登录后会自动同步回设置。再点击左下角「请登录」打开居中的登录/注册面板；新注册账号默认进入人工审核，管理员也可在后台切换为自动审核；勾选「记住我」后，下次启动会用本机 DPAPI 加密保存的凭证自动登录。
+客户端启动后默认进入预览模式。先在「设置 → ECS 服务器」填写服务器 IP/域名与端口（HTTP 默认 `80`），在下方选择 HTTP 或 HTTPS；也可以直接在登录面板中配置，登录后会自动同步回设置。再点击左下角「请登录」打开居中的登录/注册面板；新注册账号默认进入人工审核，管理员也可在后台切换为自动审核；勾选「记住我」后，下次启动会用本机 DPAPI 加密保存的凭证自动登录。
 
 开发调试可强制进入演示模式：
 
@@ -371,7 +371,7 @@ cd D:\Code\Project\NexHub\client
 | --- | --- | --- | --- |
 | 临时共享文件服务 | 客户端 `127.0.0.1:8765`（HTTP） | 自动分配 `http://ECS_IP:30000-30100` | 设置 → NPC 管理 → 隧道管理（自动） |
 | RDP / NPS 隧道 | 客户端远程桌面端口 `3389` | `rdp.example.com:3389` | 设置 → NPC 管理 → RDP/NPS 隧道地址 |
-| ECS API/管理后台 | ECS `127.0.0.1:8000` | `https://api.example.com` | 客户端服务器地址 |
+| ECS API/管理后台 | ECS `0.0.0.0:80` | `https://api.example.com` | 客户端服务器地址 |
 
 - NPC 客户端在「设置 → NPC 与内网穿透」中填写主机 IP（含端口）和 vkey，写入 `C:\Program Files\npc\conf\npc.conf`；RDP/NPS 隧道地址也在这里维护。
 - 勾选 NPS 隧道的 RDP 主机会使用该地址作为 `mstsc.exe` 的实际目标。
@@ -417,7 +417,7 @@ cd D:\Code\Project\NexHub\client
 | `NEXHUB_TOKEN_TTL_HOURS` | 登录 token 有效期 |
 | `NEXHUB_COOKIE_SECURE` | HTTPS 环境建议设为 `true` |
 | `NEXHUB_REGISTRATION_AUTO_APPROVE` | `1`：注册自动审核通过；`0`：进入后台待审核（默认 `0`） |
-| `NEXHUB_UPDATE_MIRROR` | 服务端更新镜像目录，默认 `http://47.108.130.177:8000/nexhub/downloads`；失败自动回退 GitHub Releases |
+| `NEXHUB_UPDATE_MIRROR` | 服务端更新镜像目录，默认 `http://47.108.130.177/nexhub/downloads`；失败自动回退 GitHub Releases |
 | `NEXHUB_UPDATE_PIP` | `1`（默认）：`requirements.txt` 有变化时自动 `pip install`；`0`：只替换文件 |
 | `NEXHUB_RESTART_CMD` | 自定义重启命令（如 `supervisorctl restart nexhub`），设置后一键重启直接调用它 |
 | `NEXHUB_SERVICE_NAME` | systemd 单元名，默认 `nexhub` |
@@ -519,7 +519,7 @@ python server\tests\preview_admin.py
 ### 生产部署注意事项
 
 - 修改默认管理员密码与 `NEXHUB_SECRET_KEY`，不要把 `.env`、RDP 密钥文件、数据库提交到 Git。
-- 为 ECS 配置防火墙：仅开放必要端口（8000/443、nps 8024、nps Web 端口等）。
+- 为 ECS 配置防火墙：仅开放必要端口（80/443、nps 8024、nps Web 端口等）。
 - OSS Bucket 建议私有读，所有访问经后端代理；为 RAM 用户仅授予该 Bucket 的目标前缀权限。
 - 管理后台当前未额外实现 CSRF Token（依赖 SameSite Cookie + 同源部署），对公网暴露时务必再加反向代理鉴权 / IP 白名单。
 - 建议定期备份 `server/data/nexhub.db` 与 OSS 元数据。

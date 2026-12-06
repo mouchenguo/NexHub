@@ -12,13 +12,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .paths import config_path, default_download_dir
+from .paths import config_path, default_download_dir, remembered_avatar_path
 
 THEME_CHOICES = ("dark", "light", "system")
+SURFACE_CHOICES = ("solid", "liquid_glass")
 
 
 def normalize_server_url(raw: str) -> str:
-    """补全协议并去掉末尾斜杠，例如 ``1.2.3.4:8000`` -> ``http://1.2.3.4:8000``。"""
+    """补全协议并去掉末尾斜杠，例如 ``1.2.3.4`` -> ``http://1.2.3.4``。"""
     value = (raw or "").strip().rstrip("/")
     if not value:
         return ""
@@ -29,11 +30,11 @@ def normalize_server_url(raw: str) -> str:
 
 def split_server_url(raw: str) -> tuple[str, str, int]:
     """把服务器 URL 拆成 ``(http/https, IP或域名, 端口)``。"""
-    value = normalize_server_url(raw) or "http://127.0.0.1:8000"
+    value = normalize_server_url(raw) or "http://127.0.0.1"
     try:
         parsed = urlsplit(value)
     except ValueError:
-        return "http", "127.0.0.1", 8000
+        return "http", "127.0.0.1", 80
     scheme = (parsed.scheme or "http").lower()
     if scheme not in ("http", "https"):
         scheme = "http"
@@ -43,7 +44,7 @@ def split_server_url(raw: str) -> tuple[str, str, int]:
     except ValueError:
         port = None
     if not port:
-        port = 443 if scheme == "https" else 8000
+        port = 443 if scheme == "https" else 80
     return scheme, host, int(port)
 
 
@@ -70,9 +71,9 @@ def build_server_url(scheme: str, host: str, port: int) -> str:
     try:
         port_value = int(port)
     except (TypeError, ValueError):
-        port_value = 443 if scheme == "https" else 8000
+        port_value = 443 if scheme == "https" else 80
     if port_value < 1 or port_value > 65535:
-        port_value = 443 if scheme == "https" else 8000
+        port_value = 443 if scheme == "https" else 80
     return f"{scheme}://{value}:{port_value}"
 
 
@@ -105,7 +106,7 @@ class AppConfig:
     """客户端完整本地配置。"""
 
     theme: str = "dark"
-    server_url: str = "http://127.0.0.1:8000"
+    server_url: str = "http://127.0.0.1"
     download_dir: str = field(default_factory=lambda: str(default_download_dir()))
     local_api_port: int = 8765
     nps: NpsConfig = field(default_factory=NpsConfig)
@@ -116,7 +117,9 @@ class AppConfig:
     device_name: str = ""
     # 记住我：只保存 DPAPI 加密后的用户名/密码，不保存明文 token
     remember_me: bool = False
+    auto_login_enabled: bool = False
     credential_enc: str = ""
+    saved_account: dict[str, Any] = field(default_factory=dict)
     # 登录会话（仅内存使用，to_dict 不落盘）
     token: str = ""
     username: str = ""
@@ -138,6 +141,9 @@ class AppConfig:
     workspace_tab_order: list[str] = field(default_factory=list)
     # 我的网盘排版：comfortable（宽松卡片）/ compact（紧凑列表），页面内一键切换
     drive_density: str = "comfortable"
+    # 表面材质模式：liquid_glass（液态玻璃）/ solid（经典实色）
+    surface_mode: str = "liquid_glass"
+    liquid_glass_ready: bool = True
 
     # ------------------------------------------------------------------
     @classmethod
@@ -158,7 +164,7 @@ class AppConfig:
         theme = str(raw.get("theme", "dark"))
         config = cls(
             theme=theme if theme in THEME_CHOICES else "dark",
-            server_url=normalize_server_url(str(raw.get("server_url", ""))) or "http://127.0.0.1:8000",
+            server_url=normalize_server_url(str(raw.get("server_url", ""))) or "http://127.0.0.1",
             download_dir=str(raw.get("download_dir") or default_download_dir()),
             local_api_port=_as_int(raw.get("local_api_port"), 8765),
             nps=NpsConfig.from_dict(raw.get("nps")),
@@ -168,7 +174,11 @@ class AppConfig:
             device_id=str(raw.get("device_id", "")),
             device_name=str(raw.get("device_name", "")),
             remember_me=bool(raw.get("remember_me", False)),
+            auto_login_enabled=bool(
+                raw.get("auto_login_enabled", bool(raw.get("remember_me", False)))
+            ),
             credential_enc=str(raw.get("credential_enc", "")),
+            saved_account=_saved_account(raw.get("saved_account")),
             token=str(raw.get("token", "")),
             username=str(raw.get("username", "")),
             display_name=str(raw.get("display_name", "")),
@@ -204,6 +214,12 @@ class AppConfig:
                 if isinstance(item, str)
             ],
             drive_density=_density(raw.get("drive_density")),
+            surface_mode=(
+                _surface_mode(raw.get("surface_mode"))
+                if raw.get("liquid_glass_ready")
+                else "liquid_glass"
+            ),
+            liquid_glass_ready=True,
         )
         # 运行期标记，不是 dataclass 字段，因此不会被 to_dict() 写盘。
         # 老版本升级时缺少该键：由 WorkspaceRegistry 按“已安装且未禁用”初始化。
@@ -241,14 +257,28 @@ class AppConfig:
     def is_logged_in(self) -> bool:
         return bool(self.demo_mode or self.token)
 
-    def enter_demo(self) -> None:
+    def enter_demo(self, *, keep_remembered: bool = False) -> None:
         self.token = ""
         self.username = "demo"
         self.display_name = "请登录"
         self.role = "user"
         self.demo_mode = True
+        self.auto_login_enabled = False
+        if not keep_remembered:
+            self.remember_me = False
+            self.credential_enc = ""
+            self.saved_account = {}
+        self.save()
+
+    def clear_remembered_account(self) -> None:
         self.remember_me = False
+        self.auto_login_enabled = False
         self.credential_enc = ""
+        self.saved_account = {}
+        try:
+            remembered_avatar_path().unlink(missing_ok=True)
+        except OSError:
+            pass
         self.save()
 
     def clear_session(self) -> None:
@@ -258,7 +288,9 @@ class AppConfig:
         self.role = "user"
         self.demo_mode = False
         self.remember_me = False
+        self.auto_login_enabled = False
         self.credential_enc = ""
+        self.saved_account = {}
         self.save()
 
     @property
@@ -278,3 +310,22 @@ def _as_int(value: Any, default: int) -> int:
 def _density(value: Any) -> str:
     text = str(value or "").strip().lower()
     return text if text in ("comfortable", "compact") else "comfortable"
+
+
+def _surface_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in SURFACE_CHOICES else "liquid_glass"
+
+
+def _saved_account(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    username = str(value.get("username", "")).strip()
+    if not username:
+        return {}
+    return {
+        "username": username,
+        "display_name": str(value.get("display_name") or username).strip(),
+        "role": str(value.get("role") or "user").strip(),
+        "server_url": str(value.get("server_url") or "").strip(),
+    }

@@ -143,7 +143,9 @@ def _from_github_release(
 def _from_manifest(data: dict, feed_url: str, current_version: str) -> ServerUpdateInfo:
     if not verify_signed_payload(data):
         raise ValueError("更新清单签名无效")
-    latest_version = _clean_version(str(data.get("version") or ""))
+    latest_version = _clean_version(
+        str(data.get("server_version") or data.get("version") or "")
+    )
     if not latest_version:
         raise ValueError("更新清单缺少 version 字段")
     page_url = str(data.get("page_url") or "./")
@@ -161,7 +163,7 @@ def _from_manifest(data: dict, feed_url: str, current_version: str) -> ServerUpd
         notes=[str(item)[:180] for item in notes[:6]],
         source="更新清单",
         checked_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        latest_tag=str(data.get("version") or ""),
+        latest_tag=str(data.get("server_version") or data.get("version") or ""),
         server_sha256=str(data.get("server_sha256") or ""),
     )
 

@@ -5,7 +5,14 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from .. import db
-from ..common import client_ip, log_download, share_manifest, share_payload, web_base
+from ..common import (
+    client_ip,
+    log_download,
+    normalize_rel_path,
+    share_manifest,
+    share_payload,
+    web_base,
+)
 from ..share_ops import fetch_share_by_token
 from ..templating import render
 from ..transfer import find_file, stream_share_file
@@ -14,7 +21,7 @@ router = APIRouter(tags=["public"])
 
 
 @router.get("/s/{token}", response_class=HTMLResponse)
-def public_share_page(token: str, request: Request):
+def public_share_page(token: str, request: Request, folder: str = ""):
     share = fetch_share_by_token(token)
     if not share or share["status"] != "active":
         return render(
@@ -29,6 +36,37 @@ def public_share_page(token: str, request: Request):
         ip=client_ip(request),
     )
     files = share_manifest(share)
+    try:
+        current_folder = normalize_rel_path(folder) if folder else ""
+    except ValueError:
+        current_folder = ""
+    folders: dict[str, dict] = {}
+    visible_files: list[dict] = []
+    for item in files:
+        relative = str(item["path"])
+        if current_folder:
+            prefix = current_folder + "/"
+            if not relative.startswith(prefix):
+                continue
+            relative = relative[len(prefix) :]
+        parts = relative.split("/")
+        if len(parts) > 1:
+            child_path = (
+                f"{current_folder}/{parts[0]}" if current_folder else parts[0]
+            )
+            summary = folders.setdefault(
+                child_path,
+                {"path": child_path, "name": parts[0], "count": 0, "size": 0},
+            )
+            summary["count"] += 1
+            summary["size"] += int(item.get("size") or 0)
+        else:
+            visible_files.append({**item, "display_path": relative})
+    breadcrumbs = [{"name": "全部文件", "path": ""}]
+    accumulated = ""
+    for part in current_folder.split("/") if current_folder else []:
+        accumulated = f"{accumulated}/{part}" if accumulated else part
+        breadcrumbs.append({"name": part, "path": accumulated})
     payload = share_payload(share, None, web_base(request))
     return render(
         request,
@@ -36,7 +74,10 @@ def public_share_page(token: str, request: Request):
         {
             "title": share["name"],
             "share": payload,
-            "files": files,
+            "files": visible_files,
+            "folders": sorted(folders.values(), key=lambda item: item["name"].lower()),
+            "breadcrumbs": breadcrumbs,
+            "current_folder": current_folder,
             "total_size": share["total_size"],
         },
     )

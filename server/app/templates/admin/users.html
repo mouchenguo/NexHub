@@ -41,9 +41,10 @@
                 </td>
                 <td>{% if user.enabled %}<span class="badge badge-green">启用</span>{% else %}<span class="badge badge-red">已禁用</span>{% endif %}</td>
                 <td>
+                    {% set uq = user.oss_quota or quota %}
                     <div class="mini-usage">
-                        <span>{{ user.oss_used | filesize }}</span>
-                        <div class="progress slim"><span style="width: {{ [((user.oss_used / quota * 100) if quota else 0), 100] | min }}%"></span></div>
+                        <span>{{ user.oss_used | filesize }} / {{ uq | filesize }}</span>
+                        <div class="progress slim"><span style="width: {{ [((user.oss_used / uq * 100) if uq else 0), 100] | min }}%"></span></div>
                     </div>
                 </td>
                 <td>{{ user.share_count }}</td>
@@ -69,6 +70,13 @@
                                 {{ '禁用' if user.enabled else '启用' }}
                             </button>
                         </form>
+                        <details class="action-details">
+                            <summary class="btn btn-sm btn-ghost">调空间</summary>
+                            <form method="post" action="/admin/users/{{ user.id }}/quota" class="popover-form">
+                                <label>专属配额 (GB，留空恢复默认)<input type="number" step="0.1" min="0" name="quota_gb" value="{{ '%.2f' % (user.oss_quota_bytes / 1073741824) if user.oss_quota_bytes is not none else '' }}"></label>
+                                <button class="btn btn-primary btn-sm" type="submit">保存配额</button>
+                            </form>
+                        </details>
                         <details class="action-details">
                             <summary class="btn btn-sm btn-ghost">重置密码</summary>
                             <form method="post" action="/admin/users/{{ user.id }}/reset-password" class="popover-form">

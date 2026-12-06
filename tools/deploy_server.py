@@ -135,6 +135,8 @@ def install_bundle(client: paramiko.SSHClient) -> None:
         "APP_DIR=/opt/nexhub/server BUNDLE=/tmp/nexhub-server-bundle.zip bash /tmp/nexhub-install.sh",
     )
     log(f"install_exit={code}")
+    if code != 0:
+        raise SystemExit(f"服务端安装失败，安装脚本退出码 {code}")
 
 
 def upload_assets(client: paramiko.SSHClient, downloads_dir: str) -> None:
@@ -226,8 +228,9 @@ def main() -> int:
         )
         run(client, "systemctl restart nexhub-plugin-market.service")
         log("== 远端核对 ==")
+        run(client, "curl -s --max-time 10 http://127.0.0.1:18000/api/health")
+        run(client, "curl -s --max-time 10 http://127.0.0.1/nexhub/downloads/latest.json")
         run(client, "curl -s --max-time 10 http://127.0.0.1:8000/api/health")
-        run(client, "curl -s --max-time 10 http://127.0.0.1:8000/nexhub/downloads/latest.json")
         run(client, "systemctl is-active nexhub; systemctl show -p Restart nexhub")
     finally:
         client.close()

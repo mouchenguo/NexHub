@@ -1,11 +1,13 @@
 """共享详情浮窗：紧凑列表里点「介绍」弹出的卡片（无边框 Popup）。"""
 from __future__ import annotations
 
+import weakref
 from typing import Callable
 
-from PyQt6.QtCore import QPoint, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
+    QApplication,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -16,6 +18,7 @@ from PyQt6.QtWidgets import (
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    CardWidget,
     FluentIcon as FIF,
     StrongBodyLabel,
     isDarkTheme,
@@ -23,6 +26,7 @@ from qfluentwidgets import (
 
 from ..file_utils import human_size, relative_time
 from .common import make_button, status_pill
+from .surface import SurfaceCard
 
 MAX_DESCRIPTION_HEIGHT = 120
 
@@ -40,6 +44,57 @@ class ClickableRow(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+
+class ClickableCard(SurfaceCard):
+    """Single-click opens info; double-click opens the primary action."""
+
+    point_clicked = pyqtSignal(QPoint)
+    double_clicked = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent, radius=10)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._click_position = QPoint()
+        self._ignore_release = False
+        self._click_token = 0
+
+    def _emit_single_click(self, token: int, position: QPoint) -> None:
+        if token == self._click_token and self.isVisible():
+            self.point_clicked.emit(position)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._ignore_release:
+                self._ignore_release = False
+            else:
+                self._click_position = event.globalPosition().toPoint()
+                self._click_token += 1
+                token = self._click_token
+                position = QPoint(self._click_position)
+                widget_ref = weakref.ref(self)
+                QTimer.singleShot(
+                    QApplication.doubleClickInterval() + 20,
+                    lambda: self._emit_single_click_safe(
+                        widget_ref, token, position
+                    ),
+                )
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click_token += 1
+            self._ignore_release = True
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    @staticmethod
+    def _emit_single_click_safe(widget_ref, token: int, position: QPoint) -> None:
+        widget = widget_ref()
+        if widget is not None:
+            widget._emit_single_click(token, position)
 
 
 class ShareInfoPopup(QWidget):
@@ -129,6 +184,7 @@ class ShareInfoPopup(QWidget):
         on_copy: Callable[[], None] | None = None,
         on_browse: Callable[[], None] | None = None,
         public_link: str = "",
+        position: QPoint | None = None,
     ) -> None:
         self._apply_style()
         is_oss = share.get("storage_type") == "oss"
@@ -168,17 +224,21 @@ class ShareInfoPopup(QWidget):
             self.browse_button.clicked.connect(on_browse)
 
         self.adjustSize()
-        self._place_near(anchor)
+        self._place_near(anchor, position)
         self.show()
         self.raise_()
 
-    def _place_near(self, anchor: QWidget) -> None:
+    def _place_near(self, anchor: QWidget, position: QPoint | None = None) -> None:
         rect = anchor.rect()
         bottom = anchor.mapToGlobal(QPoint(0, rect.height() + 6))
         top = anchor.mapToGlobal(QPoint(0, 0))
         screen = self.screen().availableGeometry() if self.screen() else None
-        x = bottom.x() - self.width() + rect.width()
-        y = bottom.y()
+        if position is None:
+            x = bottom.x() - self.width() + rect.width()
+            y = bottom.y()
+        else:
+            x = position.x() + 10
+            y = position.y() + 12
         if screen is not None:
             x = max(screen.left() + 8, min(x, screen.right() - self.width() - 8))
             if y + self.height() > screen.bottom() - 8:

@@ -40,6 +40,43 @@
         .empty { color: #94a3b8; font-size: 13px; padding: 14px 0; }
         .actions { display: flex; gap: 12px; align-items: center; }
         .actions a { color: #2563eb; text-decoration: none; font-size: 12.5px; }
+        .crumbs { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+                  margin: 2px 0 14px; color: #64748b; font-size: 12.5px; }
+        .nav-btn { width: 30px; height: 28px; padding: 0; border: 1px solid #cfdcee;
+                   border-radius: 7px; background: #fff; color: #2563eb; font-size: 15px; }
+        .crumbs a { color: #2563eb; text-decoration: none; }
+        .crumbs strong { color: #0f172a; font-weight: 600; }
+        .folder-row td { background: #f8faff; }
+        .folder-link { display: inline-flex; align-items: center; gap: 9px;
+                       color: #1d4ed8; text-decoration: none; font-weight: 600; }
+        .folder-icon { width: 26px; height: 20px; display: inline-grid; place-items: center;
+                       border-radius: 5px; background: #dbeafe; color: #2563eb; font-size: 13px; }
+        .folder-meta { margin-left: 7px; color: #94a3b8; font-size: 11.5px; font-weight: 400; }
+        .file-path { margin-top: 2px; color: #94a3b8; font-size: 11px; }
+        tr.file-row-item { cursor: default; }
+        tr.file-row-item:hover td { background: #fbfcff; }
+        .share-dialog { width: min(620px, calc(100vw - 32px)); border: 0; border-radius: 16px;
+                        padding: 0; color: #0f172a; box-shadow: 0 24px 80px rgba(15, 23, 42, .28); }
+        .share-dialog::backdrop { background: rgba(15, 23, 42, .48); backdrop-filter: blur(3px); }
+        .share-dialog form { display: grid; gap: 14px; padding: 22px; }
+        .share-dialog h2 { margin: 0; font-size: 22px; }
+        .share-dialog .dialog-sub { margin: -6px 0 2px; color: #64748b; font-size: 12.5px; }
+        .dialog-section { border: 1px solid #e6ecf3; border-radius: 12px; padding: 13px 15px;
+                          background: #f8faff; display: grid; gap: 8px; }
+        .dialog-section strong { font-size: 13px; }
+        .dialog-section small { color: #64748b; font-size: 11.5px; }
+        .dialog-readonly { width: 100%; padding: 9px 11px; border: 1px solid #d8e0ea;
+                           border-radius: 8px; background: #fff; color: #334155; }
+        .storage-choice { display: flex; gap: 10px; align-items: flex-start;
+                          padding: 12px 14px; border: 1px solid #bfdbfe; border-radius: 11px;
+                          background: #eff6ff; color: #1e3a8a; font-size: 12.5px; }
+        .storage-choice b { display: block; margin-bottom: 3px; font-size: 13px; }
+        .dialog-field { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; }
+        .dialog-field input, .dialog-field textarea { width: 100%; font: inherit; font-weight: 400;
+                          padding: 9px 11px; border: 1px solid #d8e0ea; border-radius: 8px;
+                          background: #fff; resize: vertical; }
+        .dialog-actions { display: flex; justify-content: flex-end; gap: 9px; padding-top: 4px; }
+        .dialog-actions button.secondary { color: #334155; background: #fff; border: 1px solid #cfdcee; }
     </style>
 </head>
 <body>
@@ -66,20 +103,35 @@
         <p class="sub">可多选；同名文件会覆盖网盘中的旧版本。</p>
         <form method="post" action="/drive/upload" enctype="multipart/form-data" class="row">
             <input type="file" name="files" multiple required>
-            <input type="text" name="target_path" placeholder="可选：子目录，如 photos/2026">
+            <input type="text" name="target_path" value="{{ current_folder }}"
+                   placeholder="可选：子目录，如 photos/2026">
+            <input type="hidden" name="current_folder" value="{{ current_folder }}">
             <button type="submit">上传到网盘</button>
         </form>
     </section>
 
     <section class="card">
         <h2>我的文件</h2>
-        <p class="sub">勾选文件后可一键创建共享链接；删除会同时取消引用该文件的共享。</p>
-        {% if items %}
+        <p class="sub">勾选文件或整个文件夹后可批量创建共享；点击文件夹进入下一级，双击文件可填写信息并创建共享。</p>
+        <nav class="crumbs" aria-label="文件夹路径">
+            <button class="nav-btn" type="button" title="后退" onclick="history.back()">←</button>
+            <button class="nav-btn" type="button" title="前进" onclick="history.forward()">→</button>
+            {% for crumb in breadcrumbs %}
+                {% if not loop.last %}
+                    <a href="/drive{% if crumb.path %}?folder={{ crumb.path|urlencode }}{% endif %}">{{ crumb.name }}</a>
+                    <span>/</span>
+                {% else %}
+                    <strong>{{ crumb.name }}</strong>
+                {% endif %}
+            {% endfor %}
+        </nav>
+        {% if folders or files %}
         <form method="post" action="/drive/share">
+            <input type="hidden" name="folder" value="{{ current_folder }}">
             <table>
                 <thead>
                 <tr>
-                    <th style="width:34px"></th>
+                    <th style="width:34px"><input id="select-all" type="checkbox" title="全选"></th>
                     <th>文件名</th>
                     <th style="width:110px">大小</th>
                     <th style="width:160px">上传时间</th>
@@ -87,10 +139,29 @@
                 </tr>
                 </thead>
                 <tbody>
-                {% for item in items %}
-                <tr>
-                    <td><input type="checkbox" name="file_ids" value="{{ item.id }}"></td>
-                    <td class="name">{{ item.name }}</td>
+                {% for folder in folders %}
+                <tr class="folder-row">
+                    <td><input type="checkbox" data-drive-select name="folder_paths" value="{{ folder.path }}"></td>
+                    <td colspan="4">
+                        <a class="folder-link" href="/drive?folder={{ folder.path|urlencode }}">
+                            <span class="folder-icon">▰</span>
+                            <span>{{ folder.name }}</span>
+                            <span class="folder-meta">{{ folder.file_count }} 个文件 · {{ folder.size | filesize }}</span>
+                        </a>
+                    </td>
+                </tr>
+                {% endfor %}
+                {% for item in files %}
+                <tr class="file-row-item" data-file-id="{{ item.id }}"
+                    data-file-name="{{ item.name }}" data-file-path="{{ item.display_path }}"
+                    title="双击填写共享信息">
+                    <td><input type="checkbox" data-drive-select name="file_ids" value="{{ item.id }}"></td>
+                    <td>
+                        <div class="name">{{ item.name }}</div>
+                        {% if item.display_path != item.name %}
+                        <div class="file-path">{{ item.display_path }}</div>
+                        {% endif %}
+                    </td>
                     <td>{{ item.size | filesize }}</td>
                     <td class="muted">{{ item.created_at | dt }}</td>
                     <td class="actions">
@@ -111,9 +182,108 @@
             </div>
         </form>
         {% else %}
-        <div class="empty">网盘还是空的，先上传几个文件吧。</div>
+        <div class="empty">此文件夹为空，先上传几个文件吧。</div>
         {% endif %}
     </section>
 </main>
+<dialog id="quick-share-dialog" class="share-dialog">
+    <form id="quick-share-form" method="post" action="/drive/share/open">
+        <h2>共享文件</h2>
+        <p class="dialog-sub">填写共享信息后创建页面；文件直接引用网盘存储，不会重复上传。</p>
+        <input type="hidden" name="file_id" value="">
+        <input type="hidden" name="folder" value="{{ current_folder }}">
+        <div class="dialog-section">
+            <strong>共享内容</strong>
+            <input id="quick-share-path" class="dialog-readonly" type="text" readonly>
+            <small>此文件已经保存在网盘，不会再次上传。</small>
+        </div>
+        <div class="storage-choice">
+            <span>☁</span>
+            <span><b>OSS 长期共享</b>沿用网盘中的 OSS 文件，共享长期有效。</span>
+        </div>
+        <label class="dialog-field">共享名称
+            <input id="quick-share-name" name="name" maxlength="160" required>
+        </label>
+        <label class="dialog-field">共享说明（可选）
+            <textarea name="description" maxlength="500" rows="3"
+                      placeholder="将展示在共享广场中"></textarea>
+        </label>
+        <div class="dialog-actions">
+            <button id="quick-share-cancel" class="secondary" type="button">取消</button>
+            <button type="submit">开始共享</button>
+        </div>
+    </form>
+</dialog>
+<script>
+(() => {
+    const all = document.getElementById("select-all");
+    const boxes = [...document.querySelectorAll("input[data-drive-select]")];
+
+    const syncAll = () => {
+        if (!all) return;
+        all.checked = boxes.every((box) => box.checked);
+        all.indeterminate = !all.checked && boxes.some((box) => box.checked);
+    };
+
+    all?.addEventListener("change", () => {
+        boxes.forEach((box) => { box.checked = all.checked; });
+        syncAll();
+    });
+    boxes.forEach((box) => box.addEventListener("change", syncAll));
+
+    const quickShare = document.getElementById("quick-share-form");
+    const quickFileId = quickShare?.querySelector('input[name="file_id"]');
+    const quickDialog = document.getElementById("quick-share-dialog");
+    const quickPath = document.getElementById("quick-share-path");
+    const quickName = document.getElementById("quick-share-name");
+    document.getElementById("quick-share-cancel")?.addEventListener("click", () => {
+        quickDialog?.close();
+    });
+    document.querySelectorAll("tr.file-row-item[data-file-id]").forEach((row) => {
+        row.addEventListener("dblclick", (event) => {
+            if (event.target.closest("input, button, a")) return;
+            if (!quickShare || !quickFileId || !quickDialog) return;
+            quickFileId.value = row.dataset.fileId;
+            if (quickPath) quickPath.value = row.dataset.filePath || row.dataset.fileName || "";
+            if (quickName) quickName.value = row.dataset.fileName || "";
+            quickShare.querySelector('textarea[name="description"]').value = "";
+            quickDialog.showModal();
+        });
+    });
+
+    let dragging = false;
+    let dragValue = true;
+    let dragAnchor = -1;
+    let dragInitial = [];
+    const applyRange = (current) => {
+        const low = Math.min(dragAnchor, current);
+        const high = Math.max(dragAnchor, current);
+        boxes.forEach((box, index) => {
+            box.checked = index >= low && index <= high ? dragValue : dragInitial[index];
+        });
+        syncAll();
+    };
+    boxes.forEach((box) => {
+        box.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0) return;
+            dragging = true;
+            dragAnchor = boxes.indexOf(box);
+            dragInitial = boxes.map((item) => item.checked);
+            dragValue = !dragInitial[dragAnchor];
+            applyRange(dragAnchor);
+            event.preventDefault();
+        });
+    });
+    document.addEventListener("pointermove", (event) => {
+        if (!dragging) return;
+        const target = document.elementFromPoint(event.clientX, event.clientY);
+        if (target?.matches?.("input[data-drive-select]")) {
+            applyRange(boxes.indexOf(target));
+        }
+    });
+    document.addEventListener("pointerup", () => { dragging = false; });
+    document.addEventListener("pointercancel", () => { dragging = false; });
+})();
+</script>
 </body>
 </html>

@@ -28,10 +28,11 @@ from ..widgets.common import (
     section_header,
     status_pill,
 )
+from ..widgets.surface import GlassDialog
 from ..workers import FunctionWorker
 
 
-class TunnelEditDialog(QDialog):
+class TunnelEditDialog(GlassDialog):
     """编辑隧道的名称 / 本地服务地址。"""
 
     def __init__(self, ctx, tunnel: dict, parent: QWidget | None = None):
