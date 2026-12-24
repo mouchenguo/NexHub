@@ -1,11 +1,13 @@
 """NexHub Fluent 主窗口。"""
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QPointF, QTimer, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QTimer, Qt
 from PyQt6.QtGui import (
     QAction,
     QColor,
     QCloseEvent,
+    QCursor,
+    QFont,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -34,6 +36,8 @@ from .views.account import ChangeNicknameDialog, ChangePasswordDialog
 from .views.account_panel import AccountPanel
 from .views.dashboard import DashboardPage
 from .views.home import HomePage
+from .views.intranet import IntranetPage
+from .views.mesh import MeshPage
 from .views.my_shares import MySharesPage
 from .views.plugin_market import PluginMarketPage
 from .views.plugin_workspace import PluginWorkspacePage
@@ -45,10 +49,139 @@ from .widgets.common import ask_confirm, build_default_avatar
 from .widgets.surface import (
     apply_window_surface,
     connect_surface_changed,
+    current_button_radius,
     current_surface_mode,
     paint_ambient_backdrop,
+    paint_liquid_glass_button,
+    set_global_button_radius,
     set_global_surface_mode,
 )
+
+_NAV_GLASS_INSTALLED = False
+
+
+def _install_glass_navigation_style() -> None:
+    """为左侧栏导航项与 SegmentedWidget 分段控件注入克制薄晶液态玻璃胶囊渲染。"""
+    global _NAV_GLASS_INSTALLED
+    if _NAV_GLASS_INSTALLED:
+        return
+    try:
+        from qfluentwidgets import SegmentedWidget
+        from qfluentwidgets.common.color import autoFallbackThemeColor
+        from qfluentwidgets.common.icon import drawIcon
+        from qfluentwidgets.components.navigation.navigation_widget import NavigationPushButton
+    except Exception:  # noqa: BLE001
+        return
+
+    orig_nav_paint = NavigationPushButton.paintEvent
+    orig_seg_paint = SegmentedWidget.paintEvent
+
+    def _glass_nav_paint(self, e):  # noqa: ANN001
+        if current_surface_mode() != "liquid_glass":
+            return orig_nav_paint(self, e)
+
+        painter = QPainter(self)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing
+            | QPainter.RenderHint.TextAntialiasing
+            | QPainter.RenderHint.SmoothPixmapTransform
+        )
+        if not self.isEnabled():
+            painter.setOpacity(0.42)
+
+        m = self._margins()
+        pl, pr = m.left(), m.right()
+        global_rect = QRect(self.mapToGlobal(QPoint()), self.size())
+        is_selected = self._canDrawIndicator()
+        is_hovered = ((self.isEnter and global_rect.contains(QCursor.pos())) or self.isAboutSelected) and self.isEnabled()
+
+        pill_rect = QRectF(self.rect()).adjusted(2.0, 1.0, -2.0, -0.5)
+        pill_r = min(pill_rect.height() * 0.5, float(current_button_radius()))
+        if is_selected:
+            paint_liquid_glass_button(
+                painter,
+                pill_rect,
+                variant="nav_active",
+                radius=pill_r,
+                hovered=bool(self.isEnter),
+                pressed=bool(self.isPressed),
+                enabled=self.isEnabled(),
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(autoFallbackThemeColor(self.lightIndicatorColor, self.darkIndicatorColor))
+            ind = self.indicatorRect()
+            painter.drawRoundedRect(QRectF(ind.left() + 4.5, ind.top() + 1.0, 2.5, max(8.0, ind.height() - 2.0)), 1.25, 1.25)
+        elif is_hovered:
+            paint_liquid_glass_button(
+                painter,
+                pill_rect,
+                variant="nav_hover",
+                radius=pill_r,
+                hovered=True,
+                pressed=bool(self.isPressed),
+                enabled=self.isEnabled(),
+            )
+
+        drawIcon(self._icon, painter, QRectF(12.5 + pl, 10, 16, 16))
+        if self.isCompacted:
+            return
+
+        font = QFont(self.font())
+        if is_selected:
+            font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(self.textColor())
+        left = 44 + pl if not self.icon().isNull() else pl + 16
+        painter.drawText(
+            QRectF(left, 0, self.width() - 13 - left - pr, self.height()),
+            Qt.AlignmentFlag.AlignVCenter,
+            self.text(),
+        )
+
+    def _glass_segmented_paint(self, e):  # noqa: ANN001
+        if current_surface_mode() != "liquid_glass":
+            return orig_seg_paint(self, e)
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        dark = isDarkTheme()
+
+        # 1) 外层凹槽轨道（圆角随按键圆角实时联动）
+        track = QRectF(0.6, 0.6, self.width() - 1.2, self.height() - 1.2)
+        btn_r = float(current_button_radius())
+        track_r = min(track.height() * 0.5, btn_r + 2.0)
+        painter.setBrush(QColor(8, 12, 22, 118) if dark else QColor(255, 255, 255, 82))
+        track_rim = QLinearGradient(track.topLeft(), track.bottomRight())
+        if dark:
+            track_rim.setColorAt(0.0, QColor(255, 255, 255, 44))
+            track_rim.setColorAt(0.5, QColor(255, 255, 255, 18))
+            track_rim.setColorAt(1.0, QColor(255, 255, 255, 32))
+        else:
+            track_rim.setColorAt(0.0, QColor(255, 255, 255, 196))
+            track_rim.setColorAt(0.5, QColor(26, 56, 108, 28))
+            track_rim.setColorAt(1.0, QColor(255, 255, 255, 160))
+        painter.setPen(QPen(track_rim, 1.0))
+        painter.drawRoundedRect(track, track_r, track_r)
+
+        # 2) 当前选中薄晶滑动胶囊
+        item = self.currentItem()
+        if item is None:
+            return
+        pill = QRectF(item.rect()).adjusted(2.5, 2.0, -2.5, -1.0).translated(float(self.slideAni.value()), 0.0)
+        paint_liquid_glass_button(
+            painter,
+            pill,
+            variant="capsule",
+            radius=min(pill.height() * 0.5, btn_r),
+            hovered=bool(getattr(item, "isHover", False)),
+            pressed=bool(getattr(item, "isPressed", False)),
+            enabled=self.isEnabled(),
+            dark=dark,
+        )
+
+    NavigationPushButton.paintEvent = _glass_nav_paint
+    SegmentedWidget.paintEvent = _glass_segmented_paint
+    _NAV_GLASS_INSTALLED = True
 from .workers import FunctionWorker
 from .workspace import (
     BOTTOM_PAGE_IDS,
@@ -65,6 +198,8 @@ PAGE_FACTORIES = {
     "my_shares": MySharesPage,
     "square": SquarePage,
     "rdp": RdpPage,
+    "intranet": IntranetPage,
+    "mesh": MeshPage,
     "plugin_market": PluginMarketPage,
     "dashboard": DashboardPage,
 }
@@ -167,6 +302,8 @@ class MainWindow(FluentWindow):
         self.setCustomBackgroundColor(QColor("#f3f6fb"), QColor("#181b20"))
         mode = getattr(self.ctx.config, "surface_mode", "liquid_glass")
         set_global_surface_mode(mode)
+        set_global_button_radius(getattr(self.ctx.config, "button_radius", 16))
+        _install_glass_navigation_style()
         apply_window_surface(self, mode)
 
         nav = self.navigationInterface
@@ -622,14 +759,19 @@ class MainWindow(FluentWindow):
             )
             self._nav_mounted.add(page_id)
         if self.stackedWidget.currentWidget() is page:
+            self.navigationInterface.setCurrentItem(page.objectName())
             page.on_show()
             return
         self.switchTo(page)
+        self.navigationInterface.setCurrentItem(page.objectName())
 
     def _on_page_changed(self, index: int) -> None:
         page = self.stackedWidget.widget(index)
-        if page is not None and hasattr(page, "on_show"):
-            page.on_show()
+        if page is not None:
+            if page.objectName():
+                self.navigationInterface.setCurrentItem(page.objectName())
+            if hasattr(page, "on_show"):
+                page.on_show()
 
     def refresh_shell(self) -> None:
         display = self.ctx.config.display_name or self.ctx.config.username or "本地用户"
@@ -694,6 +836,13 @@ class MainWindow(FluentWindow):
 
     def _sync_window_surface(self, *_args) -> None:
         apply_window_surface(self, getattr(self.ctx.config, "surface_mode", "liquid_glass"))
+        from qfluentwidgets import SegmentedWidget
+        from qfluentwidgets.components.navigation.navigation_widget import NavigationPushButton
+
+        for widget in self.findChildren(SegmentedWidget):
+            widget.update()
+        for nav_btn in self.findChildren(NavigationPushButton):
+            nav_btn.update()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
         if watched is getattr(self, "navigationInterface", None) and event.type() == QEvent.Type.Resize:

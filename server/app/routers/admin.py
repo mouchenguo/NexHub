@@ -14,7 +14,7 @@ from fastapi.responses import RedirectResponse
 from .. import db
 from ..common import GIB, client_ip, global_oss_used, quota_bytes, user_oss_used
 from ..config import settings
-from ..deps import ADMIN_COOKIE, admin_page_user, issue_token
+from ..deps import ADMIN_COOKIE, admin_page_user, issue_token, use_secure_cookie
 from ..nps_service import active_temp_tunnels, check_status, get_config as get_nps_config, save_config as save_nps_config
 from ..oss_service import oss_service
 from ..rate_limit import enforce_rate_limit
@@ -148,7 +148,7 @@ def admin_login(
         max_age=settings.token_ttl_hours * 3600,
         httponly=True,
         samesite="strict",
-        secure=settings.cookie_secure or request.url.scheme == "https",
+        secure=use_secure_cookie(request),
         path="/",
     )
     return response

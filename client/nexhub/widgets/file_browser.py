@@ -7,40 +7,37 @@ from typing import Callable
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
     QFileDialog,
     QHBoxLayout,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
-    CardWidget,
     CheckBox,
     FluentIcon as FIF,
-    FluentStyleSheet,
     InfoBar,
     InfoBarPosition,
     LineEdit,
     ProgressBar,
+    SingleDirectionScrollArea,
     StrongBodyLabel,
     TitleLabel,
 )
 
 from ..file_utils import human_size
 from ..workers import DownloadWorker
-from .common import icon_widget, make_button, status_pill
-from .surface import GlassDialog
+from .common import icon_button, icon_widget, make_button, status_pill
+from .surface import GlassDialog, InsetSurface, paint_glass_panel
 
 
-class _ManifestRow(CardWidget):
+class _ManifestRow(InsetSurface):
     activated = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setBorderRadius(8)
+        super().__init__(10, parent)
+        self._hovered = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.selection_box: CheckBox | None = None
         self.selection_rows: list[_ManifestRow] = [self]
@@ -48,6 +45,30 @@ class _ManifestRow(CardWidget):
         self._drag_value = True
         self._drag_anchor = 0
         self._drag_initial: list[bool] = [False]
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QPainter
+
+        painter = QPainter(self)
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        paint_glass_panel(
+            painter,
+            rect,
+            10.0,
+            kind="card" if self._hovered else "inset",
+            hovered=self._hovered,
+        )
 
     def set_selection_box(self, box: CheckBox) -> None:
         self.selection_box = box
@@ -136,10 +157,9 @@ class FileBrowserDialog(GlassDialog):
         self._checks: list[tuple[str, str, CheckBox]] = []
         self._title = title
         self._subtitle = subtitle
-        FluentStyleSheet.DIALOG.apply(self)
         self.setWindowTitle(f"NexHub · {title}")
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
-        self.resize(900, 700)
+        self.resize(880, 660)
         self._build(storage_label)
 
     # ------------------------------------------------------------------
@@ -166,24 +186,36 @@ class FileBrowserDialog(GlassDialog):
         )
         layout.addLayout(header)
 
+        path_inset = InsetSurface(10, self)
+        path_wrap = QHBoxLayout(path_inset)
+        path_wrap.setContentsMargins(10, 5, 10, 5)
+        path_wrap.setSpacing(6)
         self.path_host = QWidget()
         self.path_layout = QHBoxLayout(self.path_host)
         self.path_layout.setContentsMargins(0, 0, 0, 0)
-        self.path_layout.setSpacing(5)
-        layout.addWidget(self.path_host)
+        self.path_layout.setSpacing(4)
+        path_wrap.addWidget(self.path_host, 1)
+        layout.addWidget(path_inset)
 
-        self.files_scroll = QScrollArea()
+        list_shell = InsetSurface(12, self)
+        list_shell_layout = QVBoxLayout(list_shell)
+        list_shell_layout.setContentsMargins(10, 10, 10, 10)
+        list_shell_layout.setSpacing(0)
+
+        self.files_scroll = SingleDirectionScrollArea(orient=Qt.Orientation.Vertical)
         self.files_scroll.setWidgetResizable(True)
-        self.files_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.files_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.files_host = QWidget()
+        self.files_host.setStyleSheet("background: transparent;")
         self.files_layout = QVBoxLayout(self.files_host)
-        self.files_layout.setContentsMargins(0, 2, 0, 2)
+        self.files_layout.setContentsMargins(2, 2, 2, 2)
         self.files_layout.setSpacing(6)
         self.files_scroll.setWidget(self.files_host)
-        layout.addWidget(self.files_scroll, 1)
+        self.files_scroll.enableTransparentBackground()
+        list_shell_layout.addWidget(self.files_scroll, 1)
+        layout.addWidget(list_shell, 1)
 
         selection_row = QHBoxLayout()
         selection_row.setSpacing(6)
@@ -255,24 +287,23 @@ class FileBrowserDialog(GlassDialog):
             widget = item.widget()
             if widget:
                 widget.deleteLater()
-        back_button = make_button(
-            "",
-            transparent=True,
-            icon=FIF.RETURN,
-            on_click=self._go_back,
+        back_button = icon_button(
+            FIF.LEFT_ARROW,
             tooltip="后退",
+            on_click=self._go_back,
         )
+        back_button.setFixedSize(28, 28)
         back_button.setEnabled(bool(self._back_stack))
         self.path_layout.addWidget(back_button)
-        forward_button = make_button(
-            "",
-            transparent=True,
-            icon=FIF.CHEVRON_RIGHT_MED,
-            on_click=self._go_forward,
+        forward_button = icon_button(
+            FIF.RIGHT_ARROW,
             tooltip="前进",
+            on_click=self._go_forward,
         )
+        forward_button.setFixedSize(28, 28)
         forward_button.setEnabled(bool(self._forward_stack))
         self.path_layout.addWidget(forward_button)
+        self.path_layout.addSpacing(4)
 
         crumbs = [("全部文件", "")]
         accumulated = ""

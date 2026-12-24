@@ -21,7 +21,7 @@ os.environ.setdefault("NEXHUB_NPC_AUTO_INSTALL", "0")
 sys.path.insert(0, str(CLIENT_ROOT))
 
 from PyQt6.QtGui import QFont, QFontDatabase  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QBoxLayout  # noqa: E402
 
 from nexhub.app import MainWindow  # noqa: E402
 from nexhub.config import AppConfig  # noqa: E402
@@ -61,11 +61,34 @@ def main() -> int:
     window.navigationInterface.expand(useAni=False)
     pump(app, 2.0)
 
+    home_page = window._pages.get("home")
+    assert home_page is not None
+    assert home_page.bottom_row.direction() == QBoxLayout.Direction.TopToBottom
+    assert home_page._feature_columns == 4
+    assert home_page.content.width() <= home_page.scroll.viewport().width()
+    window.resize(1600, 880)
+    pump(app, 0.5)
+    assert home_page.bottom_row.direction() == QBoxLayout.Direction.LeftToRight
+    assert home_page.content.width() <= home_page.scroll.viewport().width()
+    window.resize(1088, 704)
+    pump(app, 0.5)
+    assert home_page.top_row.direction() == QBoxLayout.Direction.TopToBottom
+    assert home_page._feature_columns == 2
+    assert home_page.drive_card.header_layout.direction() == QBoxLayout.Direction.TopToBottom
+    assert home_page.drive_card.body_layout.direction() == QBoxLayout.Direction.TopToBottom
+    assert home_page.content.width() <= home_page.scroll.viewport().width()
+    window.resize(1360, 880)
+    pump(app, 0.5)
+    assert home_page.bottom_row.direction() == QBoxLayout.Direction.TopToBottom
+    assert home_page._feature_columns == 4
+    assert home_page.content.width() <= home_page.scroll.viewport().width()
+
     pages = [
         "home",
         "my_shares",
         "square",
         "rdp",
+        "intranet",
         "plugin_market",
     ]
     for page in pages:
@@ -101,7 +124,7 @@ def main() -> int:
 
     theme.set_theme("light")
     pump(app, 1.0)
-    for page in ("home", "my_shares"):
+    for page in ("home", "my_shares", "intranet"):
         window.navigate(page)
         pump(app, 0.6)
         window.grab().save(str(SHOT_DIR / f"{page}_light.png"))
@@ -121,9 +144,9 @@ def main() -> int:
         "users_status": 200,
         "data": {
             "usage": {"oss_used": int(3.4 * 1024 ** 3), "oss_quota": 100 * 1024 ** 3, "oss_percent": 3, "active_shares": 11, "downloads": 97, "users": 7, "pending_users": 1, "drive_files": 28},
-            "server": {"version": "0.1.9-beta", "uptime": "3天 14小时", "oss_mode": "oss"},
+            "server": {"version": "0.2.0", "uptime": "3天 14小时", "oss_mode": "oss"},
             "logs": [
-                {"level": "info", "scope": "auth", "actor": "admin", "message": "用户登录：admin (客户端 v0.1.9-beta)", "created_at": "2026-12-05T10:15:00Z"},
+                {"level": "info", "scope": "auth", "actor": "admin", "message": "用户登录：admin (客户端 v0.2.0)", "created_at": "2026-12-05T10:15:00Z"},
                 {"level": "warning", "scope": "admin", "actor": "admin", "message": "调整用户配额：demo -> 20 GB", "created_at": "2026-12-05T09:50:00Z"},
             ],
         },
@@ -226,7 +249,140 @@ def main() -> int:
     config.demo_mode, config.token, config.role = old_demo, old_tok, old_role
     window.settings_center.close_panel()
     pump(app, 0.4)
+    # 额外验证「组网」方案一（中心仪控台 + 全宽对端设备表 + 底部局域网共享条）渲染效果
+    window.navigate("mesh")
+    pump(app, 0.3)
+    mesh_page = window._pages.get("mesh")
+    assert mesh_page is not None
+    old_demo_m, old_tok_m, old_user_m, old_dev_m = (
+        config.demo_mode,
+        config.token,
+        config.username,
+        config.device_id,
+    )
+    config.demo_mode = False
+    config.token = "preview-token"
+    config.username = "admin"
+    config.device_id = "dev-self-1"
+    mesh_page._my_device_id = "dev-self-1"
+    mesh_page._telemetry = {
+        "ok": True,
+        "nic": "et_9_gola",
+        "local_ip": "10.126.1.2",
+        "link_mode": "p2p",
+        "min_lat_ms": 8.2,
+        "peer_count": 1,
+        "rx_bytes": 13824,
+        "tx_bytes": 38604,
+        "peers_by_ip": {"10.126.1.3": {"mode": "p2p", "lat_ms": 8.2}},
+    }
+    mesh_page._on_loaded(
+        {
+            "enabled": True,
+            "relay_peers": ["udp://47.108.130.177:11010"],
+            "items": [
+                {
+                    "id": 1,
+                    "name": "111",
+                    "role": "owner",
+                    "cidr": "10.126.1.0/24",
+                    "network_name": "nh-ab0cf4545c",
+                    "local_connected": True,
+                    "lan_cidr": "",
+                    "members": [
+                        {
+                            "id": 1,
+                            "device_id": "dev-self-1",
+                            "device_name": "LEGION联想拯救者",
+                            "username": "admin",
+                            "display_name": "Mosaicing",
+                            "virtual_ip": "10.126.1.2",
+                            "role": "owner",
+                            "enabled": True,
+                            "online": True,
+                        },
+                        {
+                            "id": 2,
+                            "device_id": "dev-peer-2",
+                            "device_name": "HUPEIXUAN",
+                            "username": "percyyy",
+                            "display_name": "percyyy",
+                            "virtual_ip": "10.126.1.3",
+                            "role": "member",
+                            "enabled": True,
+                            "online": True,
+                        },
+                        {
+                            "id": 3,
+                            "device_id": "dev-peer-3",
+                            "device_name": "STU-51",
+                            "username": "admin",
+                            "display_name": "Mosaicing",
+                            "virtual_ip": "10.126.1.4",
+                            "role": "member",
+                            "enabled": True,
+                            "online": False,
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+    for rx_v, tx_v in (
+        (18e3, 7e3), (42e3, 15e3), (96e3, 32e3), (145e3, 48e3),
+        (118e3, 39e3), (162e3, 55e3), (142.6e3, 48.2e3),
+    ):
+        mesh_page.scope_card.update_traffic(
+            rx_bps=rx_v,
+            tx_bps=tx_v,
+            rx_total=13824,
+            tx_total=38604,
+            peer_count=1,
+            nic_name="et_9_gola",
+            running=True,
+        )
+    pump(app, 0.4)
+    assert mesh_page.workspace_host.isVisible()
+    assert mesh_page.power_card.state_title.text() == "已直连组网"
+    assert mesh_page.peer_count_caption.text() == "1 台在线 · 共 2 台对端"
+    assert mesh_page.content.width() <= mesh_page.scroll.viewport().width()
+    window.grab().save(str(SHOT_DIR / "mesh_proposal1_dark.png"))
+    theme.set_theme("light")
+    pump(app, 0.4)
+    window.grab().save(str(SHOT_DIR / "mesh_proposal1_light.png"))
+    theme.set_theme("dark")
+    pump(app, 0.3)
+    config.demo_mode, config.token, config.username, config.device_id = (
+        old_demo_m,
+        old_tok_m,
+        old_user_m,
+        old_dev_m,
+    )
+
     print("pages:", sorted(window._pages))
+    assert "intranet" in window._pages
+    intranet_page = window._pages["intranet"]
+    assert intranet_page.PROBE_INTERVAL_SEC == 60
+    intranet_page._tunnels = [
+        {
+            "id": 1,
+            "name": "远程桌面",
+            "enabled": True,
+            "local_host": "127.0.0.1",
+            "local_port": 3389,
+            "public_port": 30018,
+            "public_address": "47.108.130.177:30018",
+        }
+    ]
+    intranet_page._render_tunnels()
+    assert intranet_page.tunnel_count_pill.text() == "1 条"
+    port_res = ctx.tunnels.check_ports(8080, 30018)
+    assert port_res["public_available"] is True
+    created_tunnel = ctx.tunnels.create_tunnel("", "127.0.0.1", 8080, False, None, 30018)
+    assert created_tunnel["public_port"] == 30018
+    dup_res = ctx.tunnels.check_ports(8080, 30018)
+    assert dup_res["public_occupied"] is True
+    ctx.tunnels.delete_tunnel(created_tunnel)
     print("account nav removed:", "account" not in window._pages)
     print("settings nav merged:", "settings" not in window._pages)
     assert "settings" not in window._pages

@@ -53,3 +53,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch NexHub"; Flags: nowait p
 
 [UninstallRun]
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v NexHub /f"; Flags: runhidden; RunOnceId: "RemoveAutostart"
+Filename: "{sys}\cmd.exe"; Parameters: "/c if exist ""{app}\EasyTier\easytier-cli.exe"" (""{app}\EasyTier\easytier-cli.exe"" service --name NexHubEasyTier stop & ""{app}\EasyTier\easytier-cli.exe"" service --name NexHubEasyTier uninstall)"; Flags: runhidden; RunOnceId: "RemoveEasyTierService"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{commonappdata}\NexHub\EasyTier"

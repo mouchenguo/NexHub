@@ -10,6 +10,7 @@ CLIENT_API_VERSION = 1
 MIN_SERVER_API_VERSION = 1
 FEATURE_AUTO_TUNNEL = "auto_tunnel"
 FEATURE_PROFILE_UPDATE = "profile_update"
+FEATURE_MESH = "mesh"
 
 
 @dataclass(frozen=True)

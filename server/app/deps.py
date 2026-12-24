@@ -10,6 +10,16 @@ from .security import create_token, decode_token
 ADMIN_COOKIE = "nexhub_admin"
 
 
+def use_secure_cookie(request: Request) -> bool:
+    """按浏览器实际使用的协议决定 Web 登录 Cookie 是否加 Secure。
+
+    HTTPS 由外层反向代理终止时，内层代理必须保留 X-Forwarded-Proto，
+    Uvicorn 才会把 request.url.scheme 识别为 https。不能在明文 HTTP 上
+    强行加 Secure：浏览器不会保存/回传这种 Cookie，会导致登录后立刻掉线。
+    """
+    return request.url.scheme == "https"
+
+
 def _user_from_token(token: str) -> dict | None:
     payload = decode_token(token)
     if not payload:
@@ -37,11 +47,15 @@ def _bearer_token(authorization: str | None) -> str:
 def get_current_user(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict:
-    token = _bearer_token(authorization) or request.cookies.get(ADMIN_COOKIE, "")
+    bearer = _bearer_token(authorization)
+    token = bearer or request.cookies.get(ADMIN_COOKIE, "")
     user = _user_from_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="未登录或登录状态已失效")
-    require_compatible_client(request)
+    # 版本检查针对桌面客户端（Bearer Token）。网页端使用浏览器 Cookie 会话，
+    # 普通下载链接/表单无法附加 X-NexHub-Client-Version 请求头，不应被拦截。
+    if bearer:
+        require_compatible_client(request)
     return user
 
 
@@ -55,11 +69,13 @@ def get_optional_user(
 def get_admin_user(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict:
-    token = _bearer_token(authorization) or request.cookies.get(ADMIN_COOKIE, "")
+    bearer = _bearer_token(authorization)
+    token = bearer or request.cookies.get(ADMIN_COOKIE, "")
     user = _user_from_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="管理员未登录")
-    require_compatible_client(request)
+    if bearer:
+        require_compatible_client(request)
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user

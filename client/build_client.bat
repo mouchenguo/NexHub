@@ -21,8 +21,10 @@ python -m PyInstaller ^
   --hidden-import nexhub.plugin_host ^
   --hidden-import nexhub.services.memory_optimizer ^
   --hidden-import nexhub.npc_admin ^
+  --hidden-import nexhub.easytier_admin ^
   --hidden-import win32crypt ^
   --hidden-import yaml ^
+  --exclude-module numpy ^
   main.py
 
 if errorlevel 1 exit /b 1

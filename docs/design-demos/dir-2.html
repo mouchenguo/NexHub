@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NexHub 组网重设计 · 方向二：空间拓扑星图</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #080d18;
+    --glass: rgba(22, 32, 54, 0.72);
+    --glass-hi: rgba(30, 44, 72, 0.80);
+    --inset: rgba(10, 16, 29, 0.62);
+    --line: rgba(255, 255, 255, 0.10);
+    --line-hi: rgba(255, 255, 255, 0.20);
+    --t1: #f8fafc;
+    --t2: #94a3b8;
+    --t3: #64748b;
+    --ok: #34d399;
+    --rx: #38bdf8;
+    --tx: #c084fc;
+    --blue: #4f8cff;
+  }
+  body {
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    background: #050810;
+    color: var(--t1);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .shell {
+    width: 1280px;
+    height: 800px;
+    background:
+      radial-gradient(660px 440px at 50% 18%, rgba(56, 189, 248, 0.16), transparent 64%),
+      radial-gradient(500px 380px at 88% 82%, rgba(99, 102, 241, 0.14), transparent 64%),
+      radial-gradient(460px 360px at 14% 78%, rgba(16, 185, 129, 0.10), transparent 64%),
+      var(--bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  .titlebar {
+    height: 40px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid rgba(255,255,255,0.05); flex-shrink: 0;
+  }
+  .tb-l { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--t2); }
+  .mark { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg,#4f8cff,#6366f1); display: grid; place-items: center; font-weight: 700; font-size: 12px; color: #fff; }
+  .tb-r { display: flex; gap: 18px; color: var(--t3); font-size: 13px; }
+  .body { flex: 1; display: flex; min-height: 0; }
+
+  .sidebar {
+    width: 212px; padding: 14px 12px; border-right: 1px solid var(--line);
+    background: rgba(7, 11, 20, 0.36); display: flex; flex-direction: column; flex-shrink: 0;
+  }
+  .nav-g { font-size: 12px; color: var(--t3); padding: 4px 10px 8px; }
+  .nav-i {
+    height: 36px; padding: 0 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px;
+    font-size: 13.5px; color: var(--t2); margin-bottom: 2px;
+  }
+  .nav-i.active { background: rgba(79,140,255,0.16); color: var(--t1); font-weight: 500; position: relative; }
+  .nav-i.active::before { content:""; position:absolute; left:0; top:8px; bottom:8px; width:3px; border-radius:2px; background:var(--blue); }
+  .nav-i svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.6; opacity: 0.85; }
+  .sb-foot { margin-top: auto; padding: 10px 8px 4px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .ava { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg,#38bdf8,#818cf8); display: grid; place-items: center; font-weight: 600; font-size: 13px; color: #09111f; }
+
+  .main { flex: 1; padding: 22px 30px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .top-left { display: flex; align-items: center; gap: 12px; }
+  .top-title { font-size: 23px; font-weight: 600; }
+  .room-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: 10px;
+    background: rgba(255,255,255,0.06); border: 1px solid var(--line);
+    font-size: 13px; color: var(--t1); cursor: pointer;
+  }
+  .top-right { display: flex; align-items: center; gap: 8px; }
+
+  .btn {
+    height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.05); color: var(--t1); font-size: 13.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-family: inherit;
+    transition: background 140ms, border-color 140ms;
+  }
+  .btn:hover { background: rgba(255,255,255,0.10); border-color: var(--line-hi); }
+  .btn.primary { background: var(--blue); border-color: transparent; color: #fff; }
+  .btn.primary:hover { background: #6098ff; }
+  .btn.ok { background: rgba(52,211,153,0.16); border-color: rgba(52,211,153,0.4); color: var(--ok); }
+  .btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+  .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+  /* HERO STAGE: Interactive Visual Topology + Live Traffic Pod */
+  .stage-card {
+    background: var(--glass);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.11);
+    padding: 20px 24px;
+    display: grid;
+    grid-template-columns: 1fr 310px;
+    gap: 20px;
+    align-items: stretch;
+  }
+  .topo-box {
+    background:
+      radial-gradient(circle at 50% 52%, rgba(56,189,248,0.10), transparent 60%),
+      var(--inset);
+    border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 15px;
+    position: relative;
+    height: 268px;
+    overflow: hidden;
+  }
+  .topo-caption {
+    position: absolute; top: 14px; left: 16px; right: 16px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; color: var(--t2); z-index: 2;
+  }
+  .topo-status { display: inline-flex; align-items: center; gap: 7px; color: var(--ok); font-weight: 500; }
+  .topo-status .d { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  svg.topo-svg { width: 100%; height: 100%; display: block; }
+
+  /* Right Side: Traffic Pod + LAN Switch */
+  .side-stack { display: flex; flex-direction: column; gap: 12px; }
+  .pod {
+    background: var(--inset);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 14px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pod-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--t2); }
+  .rate-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .rate-num { font-size: 17px; font-weight: 600; }
+  .mini-wave { height: 48px; width: 100%; }
+  .lan-pod {
+    flex: 1;
+    justify-content: space-between;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+  .switch {
+    width: 44px; height: 24px; border-radius: 12px;
+    background: rgba(255,255,255,0.14); border: 1px solid var(--line-hi);
+    position: relative; cursor: pointer; flex-shrink: 0; transition: background 150ms;
+  }
+  .switch::after {
+    content: ""; position: absolute; left: 3px; top: 3px;
+    width: 16px; height: 16px; border-radius: 50%; background: #e2e8f0; transition: transform 150ms;
+  }
+  .switch.on { background: var(--blue); border-color: var(--blue); }
+  .switch.on::after { transform: translateX(20px); background: #fff; }
+
+  /* DEVICE SPATIAL CARDS GRID */
+  .sec-row { display: flex; align-items: center; justify-content: space-between; margin-top: 2px; }
+  .sec-row h2 { font-size: 15.5px; font-weight: 600; }
+  .sec-hint { font-size: 12.5px; color: var(--t3); }
+
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+  .dev-card {
+    background: var(--glass);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 18px 20px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.09);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 196px;
+    transition: border-color 150ms, background 150ms;
+  }
+  .dev-card:hover { border-color: var(--line-hi); background: var(--glass-hi); }
+  .dev-card.is-self { border-color: rgba(56, 189, 248, 0.34); }
+  .dev-card.is-offline { opacity: 0.84; }
+  .foot-strip {
+    margin-top: auto;
+    padding: 13px 18px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--t2);
+  }
+  .dc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .dc-icon {
+    width: 44px; height: 44px; border-radius: 13px;
+    background: rgba(56,189,248,0.14); color: var(--rx);
+    display: grid; place-items: center;
+  }
+  .dc-icon.self { background: rgba(79,140,255,0.18); color: #93c5fd; }
+  .dc-icon.off { background: rgba(148,163,184,0.10); color: var(--t3); }
+  .dc-icon svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+  .dc-badge {
+    font-size: 12px; padding: 3px 9px; border-radius: 7px;
+    background: rgba(52,211,153,0.14); color: var(--ok); font-weight: 500;
+  }
+  .dc-badge.self { background: rgba(79,140,255,0.16); color: #93c5fd; }
+  .dc-badge.off { background: rgba(148,163,184,0.12); color: var(--t3); }
+
+  .dc-info { display: flex; flex-direction: column; gap: 4px; }
+  .dc-name { font-size: 16px; font-weight: 600; color: var(--t1); }
+  .dc-sub { font-size: 13px; color: var(--t2); }
+  .dc-ip { font-size: 13px; color: var(--rx); margin-top: 2px; }
+
+  .dc-foot { display: flex; align-items: center; gap: 8px; }
+  .dc-foot .btn { flex: 1; justify-content: center; height: 36px; }
+  .dc-foot .btn-sq {
+    width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.04); color: var(--t2); display: grid; place-items: center; cursor: pointer;
+  }
+  .dc-foot .btn-sq:hover { color: var(--t1); background: rgba(255,255,255,0.10); }
+  .dc-foot .btn-sq svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.6; }
+
+  .toast {
+    position: absolute; top: 54px; right: 28px;
+    padding: 10px 16px; border-radius: 10px;
+    background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.4);
+    color: var(--t1); font-size: 13px; opacity: 0; transform: translateY(-6px);
+    pointer-events: none; transition: opacity 180ms, transform 180ms;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="titlebar">
+    <div class="tb-l"><div class="mark">N</div><span>NexHub v0.3.3-beta · Mosaicing</span></div>
+    <div class="tb-r"><span>—</span><span>□</span><span>✕</span></div>
+  </div>
+  <div class="body">
+    <aside class="sidebar">
+      <div class="nav-g">工作空间</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>主页</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>我的网盘</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>共享广场</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>RDP 主机</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v6c0 5-3.5 7.5-8 8-4.5-.5-8-3-8-8V7l8-4z"/></svg>内网穿透</div>
+      <div class="nav-i active"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M10.8 7.2L6.2 16.8M13.2 7.2l4.6 9.6M7.5 19h9"/></svg>组网</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M3 4h2l2.4 11h11.2l2-8H6.2"/></svg>插件广场</div>
+      <div class="nav-i"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>服务器管理</div>
+      <div class="sb-foot">
+        <div class="ava">M</div>
+        <div><div style="font-size:13.5px;font-weight:600">Mosaicing</div><div style="font-size:12px;color:var(--t3)">@admin · 管理员</div></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="top-left">
+          <h1 class="top-title">组网</h1>
+          <div class="room-pill" onclick="toast('切换组网 / 查看详情：网段 10.126.1.0/24')">
+            <span style="width:8px;height:8px;border-radius:50%;background:var(--ok)"></span>
+            <span>房间 111</span>
+            <span style="color:var(--t3);font-size:12px">3 台设备 ▾</span>
+          </div>
+        </div>
+        <div class="top-right">
+          <button class="btn" id="connBtn" onclick="toggleConn()"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg><span id="connTxt">断开连接</span></button>
+          <button class="btn primary" onclick="toast('已复制邀请码，发给朋友即可一键加入')"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>邀请好友</button>
+          <button class="btn" onclick="toast('更多操作：新建组网 / 轮换密钥 / 删除组网')">更多 ⋯</button>
+        </div>
+      </header>
+
+      <!-- HERO: Topology Map + Traffic Pod -->
+      <section class="stage-card">
+        <div class="topo-box">
+          <div class="topo-caption">
+            <span class="topo-status" id="topoState"><span class="d"></span>实时拓扑 · P2P 直连畅通</span>
+            <span class="mono" style="color:var(--t3)">虚拟网段 10.126.1.0/24</span>
+          </div>
+          <svg class="topo-svg" viewBox="0 0 650 268" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="linkOk" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#38bdf8"/>
+                <stop offset="100%" stop-color="#34d399"/>
+              </linearGradient>
+            </defs>
+            <!-- Soft orbit rings -->
+            <circle cx="325" cy="140" r="82" fill="none" stroke="rgba(255,255,255,0.05)" stroke-dasharray="3 5"/>
+            <circle cx="325" cy="140" r="158" fill="none" stroke="rgba(255,255,255,0.04)" stroke-dasharray="3 6"/>
+
+            <!-- Connection line: Self -> HUPEIXUAN (P2P active) -->
+            <path d="M 325 140 Q 210 96 118 136" fill="none" stroke="url(#linkOk)" stroke-width="2.4"/>
+            <rect x="174" y="100" width="88" height="22" rx="11" fill="#0d1b2e" stroke="rgba(52,211,153,0.48)"/>
+            <text x="218" y="115" text-anchor="middle" fill="#34d399" font-size="12" font-family="Consolas,monospace">P2P 8.2ms</text>
+
+            <!-- Connection line: Self -> STU-51 (Offline) -->
+            <path d="M 325 140 Q 440 176 532 140" fill="none" stroke="rgba(148,163,184,0.38)" stroke-width="1.6" stroke-dasharray="5 5"/>
+            <rect x="404" y="150" width="54" height="22" rx="11" fill="#111c30" stroke="rgba(148,163,184,0.36)"/>
+            <text x="431" y="165" text-anchor="middle" fill="#94a3b8" font-size="12">离线</text>
+
+            <!-- Left Node: HUPEIXUAN -->
+            <g style="cursor:pointer" onclick="toast('准备远程连接 HUPEIXUAN (10.126.1.3)')">
+              <circle cx="118" cy="136" r="30" fill="#13263d" stroke="#34d399" stroke-width="2"/>
+              <text x="118" y="140" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">HU</text>
+              <text x="118" y="186" text-anchor="middle" fill="#f1f5f9" font-size="13" font-weight="600">HUPEIXUAN</text>
+              <text x="118" y="204" text-anchor="middle" fill="#38bdf8" font-size="12" font-family="Consolas,monospace">10.126.1.3</text>
+            </g>
+
+            <!-- Center Node: Self -->
+            <g style="cursor:pointer" onclick="toast('本机 LEGION联想拯救者 · 10.126.1.2')">
+              <circle cx="325" cy="140" r="38" fill="#172b4d" stroke="#38bdf8" stroke-width="2.4"/>
+              <text x="325" y="137" text-anchor="middle" fill="#93c5fd" font-size="12">本机</text>
+              <text x="325" y="154" text-anchor="middle" fill="#ffffff" font-size="12" font-family="Consolas,monospace">.1.2</text>
+              <text x="325" y="200" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="600">LEGION联想拯救者</text>
+              <text x="325" y="218" text-anchor="middle" fill="#38bdf8" font-size="12" font-family="Consolas,monospace">10.126.1.2</text>
+            </g>
+
+            <!-- Right Node: STU-51 -->
+            <g opacity="0.82">
+              <circle cx="532" cy="140" r="28" fill="#152035" stroke="#64748b" stroke-width="1.6"/>
+              <text x="532" y="144" text-anchor="middle" fill="#cbd5e1" font-size="13" font-weight="600">ST</text>
+              <text x="532" y="188" text-anchor="middle" fill="#cbd5e1" font-size="13">STU-51</text>
+              <text x="532" y="206" text-anchor="middle" fill="#94a3b8" font-size="12" font-family="Consolas,monospace">10.126.1.4</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="side-stack">
+          <div class="pod">
+            <div class="pod-head">
+              <span>实时流量监控</span>
+              <span class="mono" style="color:var(--t2)">↓ 13.5 KB · ↑ 37.7 KB</span>
+            </div>
+            <div class="rate-row">
+              <div><span style="font-size:12px;color:var(--t2)">↓ </span><span class="rate-num mono" style="color:var(--rx)">128.4 KB/s</span></div>
+              <div><span style="font-size:12px;color:var(--t2)">↑ </span><span class="rate-num mono" style="color:var(--tx)">41.0 KB/s</span></div>
+            </div>
+            <svg class="mini-wave" style="height:64px" viewBox="0 0 280 64" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="mw" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="rgba(56,189,248,0.28)"/>
+                  <stop offset="100%" stop-color="rgba(56,189,248,0)"/>
+                </linearGradient>
+              </defs>
+              <path d="M0 52 L24 47 L48 41 L72 45 L96 29 L120 18 L144 25 L168 33 L192 21 L216 15 L240 24 L264 19 L280 22 L280 64 L0 64 Z" fill="url(#mw)"/>
+              <path d="M0 52 L24 47 L48 41 L72 45 L96 29 L120 18 L144 25 L168 33 L192 21 L216 15 L240 24 L264 19 L280 22" fill="none" stroke="#38bdf8" stroke-width="2"/>
+              <path d="M0 58 L24 55 L48 52 L72 54 L96 47 L120 42 L144 46 L168 49 L192 43 L216 39 L240 44 L264 41 L280 43" fill="none" stroke="#c084fc" stroke-width="1.5"/>
+            </svg>
+          </div>
+
+          <div class="pod lan-pod">
+            <div>
+              <div style="font-size:14px;font-weight:600">共享本机局域网</div>
+              <div id="lanSub" style="font-size:12px;color:var(--t2);margin-top:3px">自动识别 WLAN · 192.168.0.0/24</div>
+            </div>
+            <div class="switch" id="lanSw" onclick="toggleLan()"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Spatial Device Cards -->
+      <div class="sec-row">
+        <h2>房间内的电脑</h2>
+        <span class="sec-hint">点击在线设备的「远程桌面」即可直接控制，无需记 IP</span>
+      </div>
+
+      <section class="cards-grid">
+        <!-- Card 1: Online Peer -->
+        <article class="dev-card">
+          <div class="dc-top">
+            <div class="dc-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+            <span class="dc-badge">P2P · 8.2 ms</span>
+          </div>
+          <div class="dc-info">
+            <div class="dc-name">HUPEIXUAN</div>
+            <div class="dc-sub">成员 percyyy · 在线</div>
+            <div class="dc-ip mono">10.126.1.3</div>
+          </div>
+          <div class="dc-foot">
+            <button class="btn primary" onclick="toast('正在启动远程桌面：HUPEIXUAN (10.126.1.3:3389)')">远程桌面</button>
+            <button class="btn-sq" title="复制 IP" onclick="toast('已复制 10.126.1.3')"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+            <button class="btn-sq" title="管理" onclick="toast('管理 HUPEIXUAN')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/><circle cx="5" cy="12" r="1.3"/></svg></button>
+          </div>
+        </article>
+
+        <!-- Card 2: Self Device -->
+        <article class="dev-card is-self">
+          <div class="dc-top">
+            <div class="dc-icon self"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M2 20h20"/></svg></div>
+            <span class="dc-badge self">本机 · 所有者</span>
+          </div>
+          <div class="dc-info">
+            <div class="dc-name">LEGION联想拯救者</div>
+            <div class="dc-sub">Mosaicing · 网卡已就绪</div>
+            <div class="dc-ip mono">10.126.1.2</div>
+          </div>
+          <div class="dc-foot">
+            <button class="btn" onclick="toast('已复制本机虚拟 IP：10.126.1.2')">复制本机 IP</button>
+            <button class="btn-sq" title="重连刷新" onclick="toast('正在刷新本机连接...')"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+          </div>
+        </article>
+
+        <!-- Card 3: Offline Device -->
+        <article class="dev-card is-offline">
+          <div class="dc-top">
+            <div class="dc-icon off"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+            <span class="dc-badge off" style="color:#cbd5e1;background:rgba(148,163,184,0.20)">已离线</span>
+          </div>
+          <div class="dc-info">
+            <div class="dc-name" style="color:#cbd5e1">STU-51</div>
+            <div class="dc-sub">Mosaicing · 等待上线</div>
+            <div class="dc-ip mono" style="color:#94a3b8">10.126.1.4</div>
+          </div>
+          <div class="dc-foot">
+            <button class="btn" disabled style="cursor:not-allowed;color:#94a3b8">等待设备上线</button>
+            <button class="btn-sq" title="管理" onclick="toast('重命名或移除 STU-51')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/><circle cx="5" cy="12" r="1.3"/></svg></button>
+          </div>
+        </article>
+      </section>
+
+      <div class="foot-strip">
+        <span>支持任意固定端口直连：在远程桌面、SSH 或浏览器中直接输入对方虚拟 IP + 端口即可访问。</span>
+        <span style="color:var(--t3)">EasyTier 服务运行中 · 网卡 et_9_gola</span>
+      </div>
+    </main>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+<script>
+  let conn = true, lan = false, tt = null;
+  function toast(m){ const e=document.getElementById('toast'); e.textContent=m; e.classList.add('show'); clearTimeout(tt); tt=setTimeout(()=>e.classList.remove('show'),2500); }
+  function toggleConn(){
+    conn = !conn;
+    const b = document.getElementById('connBtn');
+    b.className = conn ? 'btn ok' : 'btn primary';
+    document.getElementById('connTxt').textContent = conn ? '已连接 · 点击断开' : '一键连接组网';
+    document.getElementById('topoState').innerHTML = conn ? '<span class="d"></span>实时拓扑 · P2P 直连畅通' : '<span class="d" style="background:#64748b"></span>当前未连接';
+    toast(conn ? '已一键连接房间 111' : '已断开连接');
+  }
+  function toggleLan(){
+    lan = !lan;
+    document.getElementById('lanSw').classList.toggle('on', lan);
+    document.getElementById('lanSub').textContent = lan ? '已开启 · 共享 WLAN（192.168.0.0/24）' : '自动识别 WLAN · 192.168.0.0/24';
+    toast(lan ? '已一键开启本机局域网共享' : '已关闭本机局域网共享');
+  }
+</script>
+</body>
+</html>

@@ -182,8 +182,7 @@ NEXHUB_DEMO_PASSWORD=CHANGE_ME_DEMO_PASSWORD
 # Token 签名密钥
 NEXHUB_SECRET_KEY=请替换为随机长字符串
 NEXHUB_TOKEN_TTL_HOURS=168
-# 先用 HTTP 自测时保持 false；完成 HTTPS 后改为 true
-NEXHUB_COOKIE_SECURE=false
+# Web 登录 Cookie 的 Secure 标志按请求协议自动判断，无需配置
 
 # 网页分享链接使用的公网地址，不要带结尾斜杠
 NEXHUB_WEB_BASE=https://hub.example.com
@@ -226,7 +225,7 @@ openssl rand -hex 32
 
 ### 4.2 几个配置的注意事项
 
-- `NEXHUB_COOKIE_SECURE=true` 只适用于 HTTPS。当前使用 `http://IP` 时必须设为 `false`，否则管理后台 Cookie 可能无法保存。
+- `NEXHUB_COOKIE_SECURE` 已移除：Web 登录 Cookie 的 `Secure` 标志会根据实际请求协议自动设置。反向代理链务必保留浏览器访问时使用的 `X-Forwarded-Proto`；多层代理时，内层不要用 `$scheme` 覆盖外层传入的值，否则 HTTPS 请求会被误判为 HTTP。
 - `NEXHUB_WEB_BASE` 用于生成 `/s/<token>` 分享链接。生产环境建议固定填写 HTTPS 域名。
 - `NEXHUB_DATA_DIR` 一旦使用后不要随意修改，否则会出现“数据还在、但服务读不到”的情况。
 - `NEXHUB_ADMIN_PASSWORD` 和 `NEXHUB_DEMO_PASSWORD` 只在数据库第一次初始化时生效；已有数据库不会因为改 `.env` 自动改密码。
@@ -356,6 +355,11 @@ sudo systemctl start nexhub
 
 ```bash
 sudo tee /etc/nginx/sites-available/nexhub >/dev/null <<'EOF'
+map $http_x_forwarded_proto $nexhub_forwarded_proto {
+    default $http_x_forwarded_proto;
+    "" $scheme;
+}
+
 server {
     listen 80;
     listen 8000;
@@ -371,7 +375,7 @@ server {
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $nexhub_forwarded_proto;
 
         # 大文件上传/下载：关闭代理缓冲，避免把文件堆在 Nginx
         proxy_request_buffering off;
@@ -414,9 +418,10 @@ sudo certbot renew --dry-run
 然后确认 `.env` 中：
 
 ```dotenv
-NEXHUB_COOKIE_SECURE=true
 NEXHUB_WEB_BASE=https://hub.example.com
 ```
+
+> Web 登录 Cookie 的 `Secure` 标志会自动按请求协议设置，无需再配置 `NEXHUB_COOKIE_SECURE`。如果 HTTPS 由更外层的反向代理终止，请确保它传递 `X-Forwarded-Proto: https`，并且当前 Nginx 保留该头（见 7.1 的 `map`）。
 
 重启后端：
 
@@ -687,7 +692,7 @@ sudo journalctl -u nexhub -n 100 --no-pager
 | --- | --- | --- |
 | 网站不可访问 | 后端未启动或 80 端口被占用 | `systemctl status nexhub`；`ss -ltnp 'sport = :80'`；`curl 127.0.0.1/api/health` |
 | 上传大文件返回 413 | Nginx 请求体上限太小 | 设置 `client_max_body_size 5120m;` 并 reload |
-| 管理后台登录后马上掉线 | HTTPS 下 Cookie 设置不匹配 | HTTPS 设置 `NEXHUB_COOKIE_SECURE=true`；HTTP 测试时设 `false` |
+| 管理后台/网盘登录后马上掉线 | 明文 HTTP 上发了 Secure Cookie，或反向代理丢失了 HTTPS 协议 | 确认多层代理保留原始 `X-Forwarded-Proto`；`Secure` 会自动按协议设置。清掉旧 Cookie，并直接用 HTTPS 访问域名 |
 | 修改 `.env` 后配置没变 | 域名/配额/nps 在首次初始化时已写入数据库；OSS 凭证在启动时读取 | 在管理后台修改；OSS 修改后重启后端；不要重复初始化数据库 |
 | OSS 显示本地回退 | OSS 环境变量不完整、SDK 未安装或服务未重启 | 检查四项 OSS 变量；`pip install -r requirements.txt`；重启 |
 | OSS 上传失败 | RAM 权限不足、Endpoint/Bucket 不匹配 | 检查 Bucket 地域、私有权限和 RAM 授权 |
@@ -744,7 +749,7 @@ Windows 生产部署建议使用 Linux ECS + Nginx + HTTPS；RDP 由客户端调
 - [ ] `NEXHUB_DATA_DIR` 权限正确，磁盘余量充足
 - [ ] systemd 已 `enable`，服务异常会自动重启
 - [ ] Nginx 已配置 `client_max_body_size`、流式代理和超时
-- [ ] HTTPS 证书有效，`NEXHUB_COOKIE_SECURE=true`
+- [ ] HTTPS 证书有效；多层代理时确认 HTTPS 请求在应用中保持 `https`（`X-Forwarded-Proto` 未被内层覆盖）
 - [ ] Nginx 已安装但未启动，`/admin` 有 IP 白名单或 VPN 保护
 - [ ] OSS Bucket 为私有，使用 RAM 子账号且权限最小化
 - [ ] 数据库、头像、`.env` 已纳入备份
@@ -752,6 +757,70 @@ Windows 生产部署建议使用 Linux ECS + Nginx + HTTPS；RDP 由客户端调
 - [ ] 演示账号 `demo` 已禁用或已修改密码
 - [ ] `/api/docs` 和 `/admin` 按需限制来源（Nginx IP 白名单 / VPN）
 - [ ] nps（如启用）使用强 vkey，管理端口未暴露公网
+- [ ] EasyTier 组网已按第 17 节配置 `NEXHUB_MESH_*`，中继节点已放行 `nh-*` 网络；若只用直连可留空 `NEXHUB_MESH_RELAY_PEERS`
 
 完成以上步骤后，NexHub 服务端即可供 Windows 客户端和网页分享页使用。
 
+## 17. EasyTier 内置组网（可选）
+
+NexHub 0.3.0 起支持在客户端「组网」页创建/加入 EasyTier 虚拟局域网。NexHub 服务端只负责账号鉴权、成员/邀请和下发各节点配置，节点之间的业务流量不经过 NexHub。
+
+从 v0.3.1 起，客户端读取旧配置时会把官方服务的旧 HTTP 地址（`http://47.108.130.177`、`http://47.108.130.177:8000` 或 `http://nexhub.oyeah.top`）自动升级为 `https://nexhub.oyeah.top`，同时迁移已保存账号中的服务器地址；自定义服务器地址不会被强制改写。升级客户端后即可在「组网」页直接点击「连接」。
+
+从 v0.3.2 起，在登录、注册或设置表单里手动填写的官方 HTTP 地址也会立即规范为 `https://nexhub.oyeah.top`；自定义 HTTP 服务器仍保留原样。组网页「共享本机局域网（可选）」通常应留空，仅需让成员访问你所在真实局域网时填写该 LAN 的网段。
+
+### 17.1 服务端配置
+
+在 `/opt/nexhub/server/.env` 中配置（完整说明见 `server/.env.example`）：
+
+```ini
+NEXHUB_MESH_ENABLED=true
+# 可选；留空时从 NEXHUB_SECRET_KEY 派生
+NEXHUB_MESH_SECRET_KEY=
+# 自建中继地址，逗号分隔；只靠打洞直连时可留空
+NEXHUB_MESH_RELAY_PEERS=udp://relay.example.com:11010,tcp://relay.example.com:11010
+NEXHUB_MESH_CLIENT_LISTEN_PORT=11020
+NEXHUB_MESH_RPC_PORT=15889
+# 仅开发环境通过纯 HTTP 连接时临时设为 true；会向客户端下发含密钥的配置
+NEXHUB_MESH_ALLOW_INSECURE_BOOTSTRAP=false
+```
+
+安全组/防火墙需允许中继节点与客户端之间的 EasyTier 端口（默认中继监听 `11010/udp` 和 `11010/tcp`）。客户端本地监听端口 `11020/udp` 只需本机可达；不要把中继或客户端的 RPC 端口（`15888`/`15889`）暴露到公网。`/api/mesh/bootstrap` 会返回某一节点的网络密钥，因此生产必须走 HTTPS；如客户端通过 HTTP 直连服务器，需要显式设置 `NEXHUB_MESH_ALLOW_INSECURE_BOOTSTRAP=true` 才能使用组网。
+
+修改 `.env` 后执行 `systemctl restart nexhub`，并用 `curl -s https://<域名>/api/health` 确认 `features` 包含 `mesh`（关闭组网后该接口不含 `mesh`，组网接口返回 503）。
+
+### 17.2 自建 EasyTier 中继（推荐）
+
+如果重启 `NEXHUB_MESH_RELAY_PEERS` 后填写的节点尚未安装 EasyTier，可在该 Linux ECS 上安装官方 `easytier-core`（本环境验证版本 v2.6.4），建立 `easytier.service`，建议配置如下：
+
+```toml
+instance_name = "NexHub Relay"
+hostname = "nexhub-relay"
+network_name = "oyeah-mesh-<随机标识>"
+network_secret = "<仅中继自己的强密钥>"
+listeners = ["udp://0.0.0.0:11010", "tcp://0.0.0.0:11010"]
+
+[flags]
+no_tun = true
+private_mode = false
+relay_network_whitelist = "oyeah-mesh-<随机标识> nh-*"
+```
+
+要点：
+
+- `private_mode` 必须为 `false`；EasyTier 在 `private_mode=true` 时会拒绝转发不属于中继自身网络（网络名或密钥不同）的握手，只改白名单不会生效。
+- `relay_network_whitelist` 列出自有中继网络和自己要转发的网络模式；NexHub 默认生成的网络名为 `nh-` 前缀，v2.6.4 支持用空格分隔的 `nh-*` 通配。不要设置 `relay_all_peer_rpc`。
+- systemd 以非 root 的 `easytier` 用户运行时，确保 `/etc/easytier/easytier.toml` 属主为 `root:easytier`、权限 `0640`（或该用户可读）；修改配置前先备份，并用 `easytier-core -c /etc/easytier/easytier.toml --check-config` 校验。
+- 改完中继配置执行 `systemctl restart easytier.service`；客户端本地监听端口和防火墙按 17.1 放行。
+
+本项目的生产部署示例：中继为 `47.108.130.177:11010`，`NEXHUB_MESH_RELAY_PEERS=udp://47.108.130.177:11010,tcp://47.108.130.177:11010`，中继白名单为 `<中继自身网络名> nh-*` 且 `private_mode=false`。
+
+### 17.3 客户端使用与验证
+
+用户可在客户端「组网」页创建网络（自动分配 `10.126.x.0/24`，每台设备一个虚拟 IP），复制邀请码发给好友；好友在客户端输入邀请码后即成为成员，并在本机以管理员权限启用 `NexHubEasyTier` 服务（首次会弹出 UAC）。成员可在「组网」页查看在线状态、修改备注，网络所有者可重命名、禁用/移除成员、轮换邀请密钥或删除网络，普通成员可退出网络。若 Windows 防火墙拦截 EasyTier 的 UDP/TUN，请允许其专用网络通信。
+
+验证建议：
+
+1. 两台不同网络环境的 Windows 机器加入同一网络，确认各自成员变为「在线」。
+2. 在 A 机 `ping <B 的虚拟 IP>` 或用远程桌面连接该地址；断开中继后确认是否仍能打洞直连，阻断打洞时确认流量回退到中继。
+3. 服务端可在 `/opt/nexhub/server` 的虚拟环境执行 `python tests/smoke_mesh.py` 验证控制面接口（不会触碰现有数据）；真实中继握手可由有权限的运维按发布/验收记录复测。

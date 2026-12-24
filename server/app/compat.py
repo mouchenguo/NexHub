@@ -19,10 +19,12 @@ FEATURES = (
     "devices",
     "nps_hosts",
     "nps_tunnels",
+    "intranet_tunnel",
     "auto_tunnel",
     "server_update_check",
     "profile_update",
     "admin_manage",
+    "mesh",
 )
 
 

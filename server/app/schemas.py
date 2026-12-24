@@ -71,6 +71,32 @@ class DeviceHeartbeatIn(BaseModel):
     tunnel_address: str = Field(default="", max_length=512)
 
 
+class MeshNetworkCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    device_id: str = Field(min_length=8, max_length=64)
+    device_name: str = Field(min_length=1, max_length=80)
+
+
+class MeshInviteCreateIn(BaseModel):
+    expires_hours: int = Field(default=24, ge=1, le=168)
+    max_uses: int = Field(default=1, ge=1, le=20)
+
+
+class MeshInviteAcceptIn(BaseModel):
+    code: str = Field(min_length=8, max_length=64)
+    device_id: str = Field(min_length=8, max_length=64)
+    device_name: str = Field(min_length=1, max_length=80)
+
+
+class MeshMemberUpdateIn(BaseModel):
+    device_name: str | None = Field(default=None, min_length=1, max_length=80)
+    enabled: bool | None = None
+
+
+class MeshDeviceIn(BaseModel):
+    device_id: str = Field(min_length=8, max_length=64)
+
+
 class NpsHostCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
@@ -81,9 +107,10 @@ class NpsHostCreateIn(BaseModel):
 
 
 class NpsTunnelCreateIn(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
-    local_host: str = Field(min_length=1, max_length=128)
+    name: str = Field(default="", max_length=64)
+    local_host: str = Field(default="127.0.0.1", max_length=128)
     local_port: int = Field(ge=1, le=65535)
+    public_port: int | None = Field(default=None, ge=1, le=65535)
     rdp_task: bool = False
     host_id: int | None = Field(default=None, ge=1)
     host_name: str = Field(default="", max_length=80)
@@ -115,8 +142,9 @@ class AdminSettingsIn(BaseModel):
 
 class NpsTunnelUpdateIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
-    local_host: str = Field(min_length=1, max_length=128)
+    local_host: str = Field(default="127.0.0.1", max_length=128)
     local_port: int = Field(ge=1, le=65535)
+    public_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("name", "local_host")
     @classmethod

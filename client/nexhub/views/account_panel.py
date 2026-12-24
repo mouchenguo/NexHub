@@ -42,6 +42,8 @@ from ..config import build_server_url, split_server_url
 from ..paths import VERSION, remembered_avatar_path, resource_path
 from ..widgets.common import accent_icon_badge, build_default_avatar, make_button
 from ..widgets.surface import (
+    SurfaceCard,
+    capture_widget_backdrop,
     connect_surface_changed,
     current_surface_mode,
     glass_control_qss,
@@ -70,83 +72,99 @@ class _PromoShowcasePane(QFrame):
         layout.setSpacing(14)
 
         top_row = QHBoxLayout()
-        badge = QLabelPill("✦  NexHub v" + VERSION + " · 一体化桌面工作台", self)
+        badge = QLabelPill(f"NexHub v{VERSION}", self)
         top_row.addWidget(badge)
         top_row.addStretch(1)
         close_btn = TransparentToolButton(FIF.CLOSE.icon(Theme.DARK), self)
-        close_btn.setFixedSize(30, 30)
+        close_btn.setFixedSize(32, 32)
         close_btn.setToolTip("关闭 (Esc)")
         close_btn.setStyleSheet(
             "TransparentToolButton {"
-            "background-color: rgba(255, 255, 255, 24);"
-            "border: 1px solid rgba(255, 255, 255, 36);"
-            "border-radius: 8px;"
+            "background-color: rgba(255, 255, 255, 18);"
+            "border: 1px solid rgba(255, 255, 255, 32);"
+            "border-radius: 16px;"
             "}"
             "TransparentToolButton:hover {"
-            "background-color: rgba(255, 255, 255, 45);"
+            "background-color: rgba(255, 255, 255, 36);"
             "}"
         )
         close_btn.clicked.connect(self.close_requested.emit)
         top_row.addWidget(close_btn)
         layout.addLayout(top_row)
 
-        title = BodyLabel("云端网盘、远程桌面与内网穿透\n一站式高效协同")
+        title = BodyLabel("云端网盘、异地组网与远程桌面")
         title.setWordWrap(True)
-        title.setTextColor(QColor("#ffffff"), QColor("#ffffff"))
-        title.setStyleSheet("font-size: 21px; font-weight: 700; line-height: 1.35;")
+        title.setTextColor(QColor("#f8fafc"), QColor("#f8fafc"))
+        title.setStyleSheet("font-size: 20px; font-weight: 600; color: #f8fafc;")
         layout.addWidget(title)
 
         subtitle = CaptionLabel(
-            "连接团队 ECS 节点，打通高速文件共享、跨网远程控制与独立插件生态。"
+            "连接团队服务器节点，在同一工作台管理文件共享、直连组网与远程主机。"
         )
         subtitle.setWordWrap(True)
-        subtitle.setTextColor(QColor(226, 232, 240, 210), QColor(226, 232, 240, 210))
-        subtitle.setStyleSheet("font-size: 12px;")
+        subtitle.setTextColor(QColor(203, 213, 225, 220), QColor(203, 213, 225, 220))
+        subtitle.setStyleSheet("font-size: 12px; color: rgba(203, 213, 225, 220);")
         layout.addWidget(subtitle)
-        layout.addSpacing(4)
+        layout.addSpacing(8)
 
         features = (
             (
                 FIF.CLOUD,
-                "#60a5fa",
-                "5GB 云端网盘与秒级分享",
-                "OSS 长期缓存结合大文件直传穿透，支持网页免客户端下载",
+                "云端个人网盘与文件共享",
+                "支持 OSS 长期存储与临时直传，网页与客户端均可按需下载",
+            ),
+            (
+                FIF.CONNECT,
+                "免配置异地组网与内网穿透",
+                "自动分配虚拟 IP 与端口映射，局域网设备一键直连",
             ),
             (
                 FIF.PROJECTOR,
-                "#a78bfa",
-                "加密 RDP 远程主机与在线感知",
-                "本机 DPAPI 硬件级加密保存凭据，同账号设备上线自动发现",
-            ),
-            (
-                FIF.VPN,
-                "#34d399",
-                "一键 NPC 穿透与沙箱插件",
-                "自动下发隧道配置，独立子进程运行扩展插件稳定不卡顿",
+                "本机加密 RDP 远程主机",
+                "DPAPI 硬件级加密保存凭据，自动感知同账号在线设备",
             ),
         )
-        for icon, color, heading, desc in features:
+        for icon, heading, desc in features:
             card = QFrame(self)
+            card.setObjectName("LoginFeatureCard")
             card.setStyleSheet(
-                "QFrame {"
-                "background-color: rgba(255, 255, 255, 18);"
-                "border: 1px solid rgba(255, 255, 255, 30);"
-                "border-radius: 10px;"
+                "QFrame#LoginFeatureCard {"
+                "background-color: rgba(255, 255, 255, 12);"
+                "border: 1px solid rgba(255, 255, 255, 24);"
+                "border-radius: 12px;"
                 "}"
             )
             row = QHBoxLayout(card)
-            row.setContentsMargins(12, 10, 12, 10)
+            row.setContentsMargins(12, 12, 12, 12)
             row.setSpacing(12)
-            row.addWidget(accent_icon_badge(icon, color, 34, 17))
+            icon_box = QFrame(card)
+            icon_box.setObjectName("LoginFeatureIcon")
+            icon_box.setFixedSize(32, 32)
+            icon_box.setStyleSheet(
+                "QFrame#LoginFeatureIcon {"
+                "background-color: rgba(255, 255, 255, 16);"
+                "border: 1px solid rgba(255, 255, 255, 28);"
+                "border-radius: 8px;"
+                "}"
+            )
+            icon_wrap = QHBoxLayout(icon_box)
+            icon_wrap.setContentsMargins(0, 0, 0, 0)
+            ic = TransparentToolButton(icon.icon(Theme.DARK), icon_box)
+            ic.setFixedSize(28, 28)
+            ic.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            ic.setStyleSheet("background: transparent; border: none;")
+            icon_wrap.addWidget(ic)
+            row.addWidget(icon_box)
+
             text_col = QVBoxLayout()
-            text_col.setSpacing(2)
+            text_col.setSpacing(4)
             h_lbl = StrongBodyLabel(heading)
-            h_lbl.setTextColor(QColor("#ffffff"), QColor("#ffffff"))
-            h_lbl.setStyleSheet("font-size: 13px; background: transparent; border: none;")
+            h_lbl.setTextColor(QColor("#f8fafc"), QColor("#f8fafc"))
+            h_lbl.setStyleSheet("font-size: 13px; color: #f8fafc; background: transparent; border: none;")
             d_lbl = CaptionLabel(desc)
             d_lbl.setWordWrap(True)
-            d_lbl.setTextColor(QColor(203, 213, 225, 220), QColor(203, 213, 225, 220))
-            d_lbl.setStyleSheet("font-size: 11px; background: transparent; border: none;")
+            d_lbl.setTextColor(QColor(203, 213, 225, 210), QColor(203, 213, 225, 210))
+            d_lbl.setStyleSheet("font-size: 12px; color: rgba(203, 213, 225, 210); background: transparent; border: none;")
             text_col.addWidget(h_lbl)
             text_col.addWidget(d_lbl)
             row.addLayout(text_col, 1)
@@ -154,9 +172,9 @@ class _PromoShowcasePane(QFrame):
 
         layout.addStretch(1)
 
-        footer = CaptionLabel("Ed25519 离线签名自动更新 · 客户端零云端密钥留存")
+        footer = CaptionLabel("Ed25519 离线签名更新 · 客户端不保存云端密钥")
         footer.setTextColor(QColor(148, 163, 184, 210), QColor(148, 163, 184, 210))
-        footer.setStyleSheet("font-size: 11px;")
+        footer.setStyleSheet("font-size: 11px; color: rgba(148, 163, 184, 210);")
         layout.addWidget(footer)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -178,9 +196,9 @@ class _PromoShowcasePane(QFrame):
         painter.setClipPath(path)
 
         grad = QLinearGradient(0, 0, w, h)
-        grad.setColorAt(0.0, QColor("#0f172a"))
-        grad.setColorAt(0.55, QColor("#1e1b4b"))
-        grad.setColorAt(1.0, QColor("#1d4ed8"))
+        grad.setColorAt(0.0, QColor("#0d1320"))
+        grad.setColorAt(0.55, QColor("#121c30"))
+        grad.setColorAt(1.0, QColor("#18294a"))
         painter.fillRect(0, 0, w, h, grad)
 
         if not self._bg_pixmap.isNull():
@@ -236,16 +254,15 @@ class _RememberedAccountCard(QFrame):
         top_row = QHBoxLayout()
         top_row.setSpacing(6)
         self.name_label = StrongBodyLabel("")
-        self.name_label.setStyleSheet("font-size: 13px; background: transparent; border: none;")
         top_row.addWidget(self.name_label)
         self.role_badge = CaptionLabel("管理员")
         self.role_badge.setStyleSheet(
-            "background-color: rgba(59, 130, 246, 44);"
+            "background-color: rgba(59, 130, 246, 36);"
             "color: #60a5fa;"
-            "border: 1px solid rgba(96, 165, 250, 75);"
+            "border: 1px solid rgba(96, 165, 250, 64);"
             "border-radius: 6px;"
             "padding: 1px 6px;"
-            "font-size: 10px;"
+            "font-size: 11px;"
         )
         self.role_badge.hide()
         top_row.addWidget(self.role_badge)
@@ -253,7 +270,6 @@ class _RememberedAccountCard(QFrame):
         text_col.addLayout(top_row)
 
         self.sub_label = CaptionLabel("")
-        self.sub_label.setStyleSheet("font-size: 11px; background: transparent; border: none;")
         text_col.addWidget(self.sub_label)
         row.addLayout(text_col, 1)
 
@@ -345,7 +361,7 @@ class AccountPanel(QWidget):
 
         row = QHBoxLayout()
         row.addStretch(1)
-        self.card = QFrame(self)
+        self.card = SurfaceCard(self, radius=16)
         self.card.setObjectName("AccountCard")
         self.card.setFixedWidth(self.CARD_WIDTH)
         self.card.setMinimumHeight(560)
@@ -452,7 +468,7 @@ class AccountPanel(QWidget):
         layout.addWidget(self.login_status)
 
         self.login_button = make_button(
-            "登录 NexHub", primary=True, icon=FIF.FINGERPRINT, on_click=self._login
+            "登录 NexHub", primary=True, on_click=self._login
         )
         layout.addWidget(self.login_button)
 
@@ -564,25 +580,37 @@ class AccountPanel(QWidget):
         dark = isDarkTheme()
         glass = current_surface_mode() == "liquid_glass"
         if glass:
-            card_bg = "rgba(22, 30, 48, 212)" if dark else "rgba(255, 255, 255, 218)"
-            border = "rgba(255, 255, 255, 48)" if dark else "rgba(255, 255, 255, 235)"
+            card_bg = "rgba(16, 22, 38, 236)" if dark else "rgba(255, 255, 255, 242)"
+            border = "rgba(255, 255, 255, 42)" if dark else "rgba(24, 54, 108, 28)"
+            card_css = (
+                f"QWidget#AccountCard {{"
+                f"background-color: {card_bg};"
+                f"border: 1px solid {border};"
+                f"border-radius: 16px;"
+                f"}}"
+            )
         else:
             card_bg = "#161b24" if dark else "#ffffff"
             border = "rgba(255, 255, 255, 26)" if dark else "rgba(15, 23, 42, 22)"
+            card_css = (
+                f"QWidget#AccountCard {{"
+                f"background-color: {card_bg};"
+                f"border: 1px solid {border};"
+                f"border-radius: 16px;"
+                f"}}"
+            )
         self.setStyleSheet(
             f"QWidget#AccountPanel {{ background-color: transparent; }}"
-            f"QFrame#AccountCard {{"
-            f"background-color: {card_bg};"
-            f"border: 1px solid {border};"
-            f"border-radius: 16px;"
-            f"}}"
+            + card_css
             + glass_control_qss()
         )
+        self.card.update()
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
-        paint_ambient_backdrop(painter, self.width(), self.height(), alpha=224)
+        alpha = 196 if current_surface_mode() == "liquid_glass" else 228
+        paint_ambient_backdrop(painter, self.width(), self.height(), alpha=alpha)
 
     def sync_geometry(self) -> None:
         parent = self.parentWidget()
@@ -606,6 +634,7 @@ class AccountPanel(QWidget):
         self._sync_background()
         self._sync_server_fields()
         self._sync_state()
+        self.card.set_custom_backdrop(None)
         self.show()
         self.raise_()
         title_bar = getattr(parent, "titleBar", None)
@@ -617,6 +646,7 @@ class AccountPanel(QWidget):
             self.username_edit.setFocus()
 
     def close_panel(self) -> None:
+        self.card.set_custom_backdrop(None)
         self.hide()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt 命名
@@ -654,6 +684,7 @@ class AccountPanel(QWidget):
             return
         self.ctx.config.server_url = server_url
         self.ctx.config.save()
+        self._sync_server_fields()
         self.login_button.setEnabled(False)
         self.login_button.setText("正在登录...")
         self.quick_login_card.setEnabled(False)
@@ -744,6 +775,7 @@ class AccountPanel(QWidget):
             return
         self.ctx.config.server_url = server_url
         self.ctx.config.save()
+        self._sync_server_fields()
         self.register_button.setEnabled(False)
         self.register_button.setText("正在提交...")
         self.register_status.setText("正在提交注册信息...")

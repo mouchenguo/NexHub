@@ -30,15 +30,16 @@ try {
         --hidden-import nexhub.plugin_host `
         --hidden-import nexhub.services.memory_optimizer `
         --hidden-import nexhub.npc_admin `
+        --hidden-import nexhub.easytier_admin `
         --hidden-import win32crypt `
         --hidden-import yaml `
+        --exclude-module numpy `
         --exclude-module setuptools `
         --exclude-module pkg_resources `
         --exclude-module pip `
         --exclude-module wheel `
         --exclude-module tkinter `
         --exclude-module pytest `
-        --exclude-module numpy `
         --exclude-module scipy `
         --exclude-module PIL `
         --exclude-module pandas `
@@ -62,5 +63,9 @@ if (Test-Path $Target) {
     Remove-Item $Target -Force
 }
 Move-Item $Legacy $Target -Force
+$ReleaseDir = Join-Path $Root "release"
+New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
+Copy-Item $Target (Join-Path $ReleaseDir (Split-Path -Leaf $Target)) -Force
 Write-Host "Legacy onefile: $Target"
+Write-Host "Release dir synced: $ReleaseDir"
 Write-Host ("Size: {0:N1} MB" -f ((Get-Item $Target).Length / 1MB))

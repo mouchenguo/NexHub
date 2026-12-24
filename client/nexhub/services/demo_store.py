@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..config import AppConfig
 from ..file_utils import GIB
-from ..paths import demo_dir, demo_store_path
+from ..paths import VERSION, demo_dir, demo_store_path
 
 DEMO_QUOTA = 50 * GIB
 
@@ -418,9 +418,20 @@ class DemoStore:
         items.sort(key=lambda item: item.get("created_at") or "", reverse=True)
         return items
 
-    def create_nps_tunnel(self, *, name: str, local_host: str, local_port: int) -> dict:
+    def create_nps_tunnel(
+        self,
+        *,
+        name: str,
+        local_host: str,
+        local_port: int,
+        public_port: int | None = None,
+    ) -> dict:
         with self._lock:
             tunnel_id = int(self._data.get("next_tunnel_id", 1))
+            pub_port = int(public_port) if public_port else (30000 + tunnel_id)
+            for item in self._data.get("tunnels", []):
+                if int(item.get("public_port") or 0) == pub_port:
+                    raise ValueError(f"外部端口 {pub_port} 已被隧道「{item.get('name')}」占用")
             self._data["next_tunnel_id"] = tunnel_id + 1
             now = _iso()
             tunnel = {
@@ -428,6 +439,8 @@ class DemoStore:
                 "name": name,
                 "local_host": local_host,
                 "local_port": int(local_port),
+                "public_port": pub_port,
+                "public_address": f"nps.example.com:{pub_port}",
                 "nps_client_id": 1000 + tunnel_id,
                 "vkey": f"demo-tunnel-{random.randint(10000000, 99999999):08x}",
                 "server_addr": "nps.example.com",
@@ -441,7 +454,13 @@ class DemoStore:
         return dict(tunnel)
 
     def update_nps_tunnel(
-        self, tunnel_id: int, *, name: str, local_host: str, local_port: int
+        self,
+        tunnel_id: int,
+        *,
+        name: str,
+        local_host: str,
+        local_port: int,
+        public_port: int | None = None,
     ) -> dict:
         with self._lock:
             tunnel = next(
@@ -450,6 +469,13 @@ class DemoStore:
             )
             if tunnel is None:
                 raise ValueError("隧道不存在")
+            if public_port is not None:
+                pub_port = int(public_port)
+                for item in self._data.get("tunnels", []):
+                    if item["id"] != tunnel_id and int(item.get("public_port") or 0) == pub_port:
+                        raise ValueError(f"外部端口 {pub_port} 已被隧道「{item.get('name')}」占用")
+                tunnel["public_port"] = pub_port
+                tunnel["public_address"] = f"nps.example.com:{pub_port}"
             tunnel.update(
                 name=name,
                 local_host=local_host,
@@ -518,7 +544,7 @@ class DemoStore:
             "recent_activity": recent[:5],
             "server": {
                 "mode": "demo",
-                "version": "0.1.0",
+                "version": VERSION,
                 "status": "offline-demo",
                 "uptime": "本地演示数据",
             },

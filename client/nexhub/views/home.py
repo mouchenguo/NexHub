@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QWidget
+from PyQt6.QtWidgets import QBoxLayout, QFileDialog, QGridLayout, QHBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel, FluentIcon as FIF, StrongBodyLabel
 
 from ..services.demo_store import DEMO_QUOTA
@@ -41,6 +41,7 @@ class HomePage(BasePage):
         self._reload_pending = False
         self._remote_cache: dict = {}
         self._tile_cards: dict[str, FeatureTileCard] = {}
+        self._feature_columns = 0
         super().__init__(ctx, parent)
         self.ctx.workspace_changed.connect(self._on_local_state_changed)
         self.ctx.plugin_processes.changed.connect(self._on_local_state_changed)
@@ -60,14 +61,14 @@ class HomePage(BasePage):
         )
 
         # Row 1: 左上方图片广告 + 右上方用户信息（等高 224px）
-        top_row = QHBoxLayout()
-        top_row.setSpacing(16)
+        self.top_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.top_row.setSpacing(16)
         self.banner_card = PromoBannerCard(self.ctx, self)
         self.banner_card.action_triggered.connect(self._open_page)
         self.profile_card = UserProfileCard(self.ctx, self)
-        top_row.addWidget(self.banner_card, 13)
-        top_row.addWidget(self.profile_card, 8)
-        self.content_layout.addLayout(top_row)
+        self.top_row.addWidget(self.banner_card, 1)
+        self.top_row.addWidget(self.profile_card, 1)
+        self.content_layout.addLayout(self.top_row)
 
         # Row 2: 通栏网盘使用情况
         self.drive_card = DriveUsageCard(self.ctx, self)
@@ -78,13 +79,18 @@ class HomePage(BasePage):
         self.content_layout.addWidget(self.drive_card)
 
         # Row 3: 功能工作台磁贴（4 列）
-        feature_header = QHBoxLayout()
-        feature_header.setSpacing(10)
-        feature_header.addWidget(StrongBodyLabel("功能工作台"))
-        feature_header.addWidget(
+        self.feature_header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.feature_header.setSpacing(10)
+        feature_title = QHBoxLayout()
+        feature_title.setSpacing(10)
+        feature_title.addWidget(StrongBodyLabel("功能工作台"))
+        feature_title.addWidget(
             CaptionLabel("点击卡片进入功能；隐藏的选项卡会自动恢复")
         )
-        feature_header.addStretch(1)
+        feature_title.addStretch(1)
+        self.feature_header.addLayout(feature_title, 1)
+        feature_actions = QHBoxLayout()
+        feature_actions.setSpacing(8)
         self.admin_dashboard_btn = make_button(
             "服务器管理",
             transparent=True,
@@ -97,14 +103,15 @@ class HomePage(BasePage):
             icon=FIF.LINK,
             on_click=self._open_web_admin,
         )
-        feature_header.addWidget(self.admin_dashboard_btn)
-        feature_header.addWidget(self.admin_web_btn)
-        self.content_layout.addLayout(feature_header)
+        feature_actions.addWidget(self.admin_dashboard_btn)
+        feature_actions.addWidget(self.admin_web_btn)
+        self.feature_header.addLayout(feature_actions)
+        self.content_layout.addLayout(self.feature_header)
 
-        tile_grid = QGridLayout()
-        tile_grid.setContentsMargins(0, 0, 0, 0)
-        tile_grid.setHorizontalSpacing(14)
-        tile_grid.setVerticalSpacing(14)
+        self.tile_grid = QGridLayout()
+        self.tile_grid.setContentsMargins(0, 0, 0, 0)
+        self.tile_grid.setHorizontalSpacing(14)
+        self.tile_grid.setVerticalSpacing(14)
         for col, (page_id, title, subtitle, icon, color) in enumerate(FEATURE_TILE_META):
             card = FeatureTileCard(
                 title=title,
@@ -115,13 +122,13 @@ class HomePage(BasePage):
             )
             card.clicked.connect(lambda pid=page_id: self._open_page(pid))
             self._tile_cards[page_id] = card
-            tile_grid.addWidget(card, 0, col)
-            tile_grid.setColumnStretch(col, 1)
-        self.content_layout.addLayout(tile_grid)
+            self.tile_grid.addWidget(card, 0, col)
+            self.tile_grid.setColumnStretch(col, 1)
+        self.content_layout.addLayout(self.tile_grid)
 
         # Row 4: 底部双栏实用组件
-        bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(16)
+        self.bottom_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.bottom_row.setSpacing(16)
         self.plugin_card = PluginQuickCard(self.ctx, self)
         self.plugin_card.open_plugin_requested.connect(self._open_plugin)
         self.plugin_card.open_page_requested.connect(self._open_page)
@@ -129,12 +136,67 @@ class HomePage(BasePage):
         self.activity_card = SystemActivityCard(self.ctx, self)
         self.activity_card.open_page_requested.connect(self._open_page)
 
-        bottom_row.addWidget(self.plugin_card, 1)
-        bottom_row.addWidget(self.activity_card, 1)
-        self.content_layout.addLayout(bottom_row)
+        self.bottom_row.addWidget(self.plugin_card, 1)
+        self.bottom_row.addWidget(self.activity_card, 1)
+        self.content_layout.addLayout(self.bottom_row)
         self.content_layout.addStretch(1)
 
         self._render_from_snapshot({})
+        self._sync_responsive_layout(self.width())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._sync_responsive_layout(event.size().width())
+
+    def _sync_responsive_layout(self, width: int) -> None:
+        """按窗口宽度重排主区域，避免高 DPI 下内容被右侧裁切。"""
+        top_direction = (
+            QBoxLayout.Direction.LeftToRight
+            if width >= 1100
+            else QBoxLayout.Direction.TopToBottom
+        )
+        if self.top_row.direction() != top_direction:
+            self.top_row.setDirection(top_direction)
+            horizontal = top_direction == QBoxLayout.Direction.LeftToRight
+            for index in range(self.top_row.count()):
+                self.top_row.setStretch(index, 1 if horizontal else 0)
+
+        feature_direction = (
+            QBoxLayout.Direction.LeftToRight
+            if width >= 900
+            else QBoxLayout.Direction.TopToBottom
+        )
+        if self.feature_header.direction() != feature_direction:
+            self.feature_header.setDirection(feature_direction)
+
+        columns = 4 if width >= 1050 else 2 if width >= 700 else 1
+        if columns != self._feature_columns:
+            for card in self._tile_cards.values():
+                self.tile_grid.removeWidget(card)
+            for col in range(4):
+                self.tile_grid.setColumnStretch(col, 0)
+            for index, card in enumerate(self._tile_cards.values()):
+                self.tile_grid.addWidget(card, index // columns, index % columns)
+            for col in range(columns):
+                self.tile_grid.setColumnStretch(col, 1)
+            self._feature_columns = columns
+
+        bottom_direction = (
+            QBoxLayout.Direction.LeftToRight
+            if width >= 1240
+            else QBoxLayout.Direction.TopToBottom
+        )
+        if self.bottom_row.direction() != bottom_direction:
+            self.bottom_row.setDirection(bottom_direction)
+            horizontal = bottom_direction == QBoxLayout.Direction.LeftToRight
+            for index in range(self.bottom_row.count()):
+                self.bottom_row.setStretch(index, 1 if horizontal else 0)
+
+        self.tile_grid.invalidate()
+        self.top_row.invalidate()
+        self.feature_header.invalidate()
+        self.bottom_row.invalidate()
+        self.content.updateGeometry()
 
     # ------------------------------------------------------------------ 刷新
     def sync_avatar(self) -> None:
@@ -144,6 +206,7 @@ class HomePage(BasePage):
     def _on_theme_changed(self, _theme: str) -> None:
         self._render_from_snapshot(self._remote_cache if self.ctx.online else {})
         if hasattr(self, "banner_card"):
+            self.banner_card._sync_chrome_theme()
             self.banner_card.update()
 
     def _on_local_state_changed(self) -> None:

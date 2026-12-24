@@ -23,7 +23,13 @@ from ..common import (
     web_base,
 )
 from ..config import settings
-from ..deps import ADMIN_COOKIE, _user_from_token, get_current_user, issue_token
+from ..deps import (
+    ADMIN_COOKIE,
+    _user_from_token,
+    get_current_user,
+    issue_token,
+    use_secure_cookie,
+)
 from ..drive_service import (
     delete_drive_file,
     drive_browser,
@@ -307,7 +313,7 @@ def drive_login(
         max_age=settings.token_ttl_hours * 3600,
         httponly=True,
         samesite="strict",
-        secure=settings.cookie_secure or request.url.scheme == "https",
+        secure=use_secure_cookie(request),
         path="/",
     )
     return response

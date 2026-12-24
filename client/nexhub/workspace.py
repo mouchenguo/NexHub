@@ -22,6 +22,8 @@ PAGE_ORDER_BEFORE_PLUGINS: tuple[str, ...] = (
     "my_shares",
     "square",
     "rdp",
+    "intranet",
+    "mesh",
     "plugin_market",
 )
 PAGE_ORDER_AFTER_PLUGINS: tuple[str, ...] = ("dashboard",)
@@ -45,6 +47,8 @@ PAGE_SPECS: tuple[PageSpec, ...] = (
     PageSpec("my_shares", "我的网盘", "CLOUD", "上传到网盘（OSS），随时共享"),
     PageSpec("square", "共享广场", "GLOBE", "浏览其他用户发布的公开共享"),
     PageSpec("rdp", "RDP 主机", "PROJECTOR", "远程桌面连接与内网主机"),
+    PageSpec("intranet", "内网穿透", "VPN", "单节点状态监控、60s 自动测速与端口映射穿透"),
+    PageSpec("mesh", "组网", "CONNECT", "EasyTier 虚拟局域网：邀请成员、虚拟 IP 与远程桌面入口"),
     PageSpec("plugin_market", "插件广场", "SHOPPING_CART", "浏览、安装与更新插件"),
     PageSpec(
         "dashboard",
@@ -231,4 +235,3 @@ class WorkspaceRegistry:
             tuple(self.config.workspace_tab_order),
             tuple(self.config.active_plugins),
         )
-

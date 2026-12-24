@@ -59,7 +59,7 @@ def _resolve_path(raw: str, default: Path) -> Path:
 @dataclass
 class Settings:
     app_name: str = "NexHub Server"
-    version: str = "0.1.9-beta"
+    version: str = "0.3.2"
     base_dir: Path = BASE_DIR
     templates_dir: Path = BASE_DIR / "app" / "templates"
     static_dir: Path = BASE_DIR / "app" / "static"
@@ -93,7 +93,6 @@ class Settings:
         _env("NEXHUB_PLUGIN_MARKET_URL", "http://47.108.130.177:8001/nexhub").strip().rstrip("/")
         or "http://47.108.130.177:8001/nexhub"
     )
-    cookie_secure: bool = _env_bool("NEXHUB_COOKIE_SECURE", False)
     trusted_proxy_ips: str = _env("NEXHUB_TRUSTED_PROXY_IPS", "127.0.0.1,::1")
     allowed_hosts: str = _env("NEXHUB_ALLOWED_HOSTS", "")
     max_oss_bytes: int = _env_int("NEXHUB_MAX_OSS_BYTES", 5 * GIB)
@@ -116,6 +115,18 @@ class Settings:
     nps_tunnel_port_end: int = _env_int("NPS_TUNNEL_PORT_END", 30100)
     nps_auto_tunnel: bool = _env_bool("NPS_AUTO_TUNNEL", True)
     device_online_seconds: int = _env_int("NEXHUB_DEVICE_ONLINE_SECONDS", 75)
+    # EasyTier 组网控制面（只分发配置，不承载用户数据）
+    mesh_enabled: bool = _env_bool("NEXHUB_MESH_ENABLED", True)
+    mesh_secret_key: str = _env("NEXHUB_MESH_SECRET_KEY", "")
+    mesh_relay_peers: str = _env(
+        "NEXHUB_MESH_RELAY_PEERS",
+        "",
+    )
+    mesh_client_listen_port: int = _env_int("NEXHUB_MESH_CLIENT_LISTEN_PORT", 11020)
+    mesh_rpc_port: int = _env_int("NEXHUB_MESH_RPC_PORT", 15889)
+    mesh_allow_insecure_bootstrap: bool = _env_bool(
+        "NEXHUB_MESH_ALLOW_INSECURE_BOOTSTRAP", False
+    )
     upload_temp_dir: Path = field(default_factory=lambda: BASE_DIR / "data" / "tmp")
     local_oss_dir: Path = field(default_factory=lambda: BASE_DIR / "data" / "oss_files")
     avatar_dir: Path = field(default_factory=lambda: BASE_DIR / "data" / "avatars")

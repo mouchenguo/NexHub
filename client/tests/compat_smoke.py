@@ -21,7 +21,12 @@ from nexhub.compat import (  # noqa: E402
     FEATURE_PROFILE_UPDATE,
     ServerCompatibility,
 )
-from nexhub.config import AppConfig  # noqa: E402
+from nexhub.config import (  # noqa: E402
+    AppConfig,
+    OFFICIAL_SERVER_URL,
+    build_server_url,
+    upgrade_legacy_official_server_url,
+)
 from nexhub.paths import VERSION  # noqa: E402
 from nexhub.services.tunnel_service import TunnelService  # noqa: E402
 
@@ -130,5 +135,56 @@ except RuntimeError as exc:
     check("服务端版本过低" in str(exc), "旧服务端 404 转为明确的兼容提示")
 else:
     raise AssertionError("旧服务端 404 未转换为兼容提示")
+
+check(
+    upgrade_legacy_official_server_url("http://47.108.130.177:80")
+    == OFFICIAL_SERVER_URL
+    and upgrade_legacy_official_server_url("http://nexhub.oyeah.top")
+    == OFFICIAL_SERVER_URL
+    and upgrade_legacy_official_server_url("https://nexhub.oyeah.top")
+    == OFFICIAL_SERVER_URL,
+    "旧版官方 HTTP 服务器地址自动升级为 HTTPS",
+)
+check(
+    upgrade_legacy_official_server_url("http://192.168.1.9:8000")
+    == "http://192.168.1.9:8000",
+    "自定义 HTTP 服务器地址保持原样",
+)
+legacy_config = AppConfig.from_dict(
+    {
+        "server_url": "http://47.108.130.177:80",
+        "saved_account": {
+            "username": "admin",
+            "server_url": "http://47.108.130.177:80",
+        },
+    }
+)
+check(
+    legacy_config.server_url == OFFICIAL_SERVER_URL
+    and legacy_config.saved_account["server_url"] == OFFICIAL_SERVER_URL,
+    "旧配置及记住的账号一起迁移到 HTTPS",
+)
+self_hosted_config = AppConfig.from_dict(
+    {
+        "server_url": "http://192.168.1.9:8000",
+        "saved_account": {"username": "admin", "server_url": "http://192.168.1.9:8000"},
+    }
+)
+check(
+    self_hosted_config.server_url == "http://192.168.1.9:8000"
+    and self_hosted_config.saved_account["server_url"] == "http://192.168.1.9:8000",
+    "自定义服务器配置不被强制升级",
+)
+check(
+    build_server_url("http", "47.108.130.177", 80) == OFFICIAL_SERVER_URL
+    and build_server_url("http", "nexhub.oyeah.top", 8000) == OFFICIAL_SERVER_URL
+    and build_server_url("https", "nexhub.oyeah.top", 443)
+    == "https://nexhub.oyeah.top:443",
+    "登录、注册和设置表单构建的官方 HTTP 地址自动升级为 HTTPS",
+)
+check(
+    build_server_url("http", "192.168.1.9", 8000) == "http://192.168.1.9:8000",
+    "设置表单保留自定义 HTTP 服务器地址",
+)
 
 print("\nALL COMPATIBILITY CHECKS PASSED")

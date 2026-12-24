@@ -151,6 +151,54 @@ CREATE TABLE IF NOT EXISTS drive_files (
     FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_drive_owner ON drive_files(owner_id);
+
+CREATE TABLE IF NOT EXISTS mesh_networks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    network_name TEXT UNIQUE NOT NULL,
+    secret_enc TEXT NOT NULL,
+    secret_version INTEGER NOT NULL DEFAULT 1,
+    cidr TEXT NOT NULL,
+    subnet_index INTEGER UNIQUE NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_networks_owner ON mesh_networks(owner_id);
+
+CREATE TABLE IF NOT EXISTS mesh_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    device_name TEXT NOT NULL,
+    virtual_ip TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    UNIQUE(network_id, device_id),
+    UNIQUE(network_id, virtual_ip),
+    FOREIGN KEY(network_id) REFERENCES mesh_networks(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_members_user ON mesh_members(user_id);
+
+CREATE TABLE IF NOT EXISTS mesh_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network_id INTEGER NOT NULL,
+    code_hash TEXT UNIQUE NOT NULL,
+    created_by INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    max_uses INTEGER NOT NULL DEFAULT 1,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(network_id) REFERENCES mesh_networks(id) ON DELETE CASCADE,
+    FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_invites_network ON mesh_invites(network_id);
 """
 
 

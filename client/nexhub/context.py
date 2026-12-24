@@ -7,13 +7,14 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from .api_client import ApiClient
 from .compat import FEATURE_PROFILE_UPDATE, ServerCompatibility
-from .config import AppConfig
+from .config import AppConfig, upgrade_legacy_official_server_url
 from .embedded_server import EmbeddedServer
 from .paths import remembered_avatar_path
 from .services.demo_store import DemoStore
 from .services.credential_store import CredentialStore
 from .services.device_service import DeviceService
 from .services.download_service import DownloadService
+from .services.easytier_service import MeshManager
 from .services.plugin_manager import PluginManager
 from .services.plugin_processes import PluginProcessManager
 from .services.rdp_service import RdpService
@@ -54,6 +55,7 @@ class AppContext(QObject):
         self.rdp = RdpService(config)
         self.devices = DeviceService(config, self.api)
         self.tunnels = TunnelService(config, self.api, self.demo)
+        self.mesh = MeshManager(config, self.api)
         self.plugins = PluginManager(set(config.disabled_plugins))
         self.plugins.reload_custom()
         self.plugin_processes = PluginProcessManager(self)
@@ -65,6 +67,7 @@ class AppContext(QObject):
         self.main_window: "MainWindow | None" = None
         self._shutdown_done = False
         self.devices.start()
+        self.mesh.start()
 
     @property
     def online(self) -> bool:
@@ -298,6 +301,7 @@ class AppContext(QObject):
         self.workspace.normalize(self.plugins.installed_ids())
         self.config.save()
         self.devices.start()
+        self.mesh.start()
         self.connection_changed.emit(True)
         return user
 
@@ -318,7 +322,9 @@ class AppContext(QObject):
         if creds is None:
             self.config.clear_remembered_account()
             raise ValueError("保存的登录凭据已失效，请重新输入密码登录")
-        saved_url = str((self.config.saved_account or {}).get("server_url") or "").strip()
+        saved_url = upgrade_legacy_official_server_url(
+            str((self.config.saved_account or {}).get("server_url") or "")
+        )
         if saved_url:
             self.config.server_url = saved_url
         return self.login(creds[0], creds[1], remember=True)
@@ -329,6 +335,7 @@ class AppContext(QObject):
     def logout(self) -> None:
         """停止心跳并回到演示模式；若已勾选记住我，保留快捷登录卡片。"""
         self.devices.stop()
+        self.mesh.stop()
         self.config.enter_demo(keep_remembered=True)
         self.apply_server_compat({})
         # 退出登录即失去管理员身份，仪表盘选项卡需要立即移除
@@ -349,6 +356,9 @@ class AppContext(QObject):
                 self.devices.stop()
             finally:
                 try:
-                    self.embedded.stop()
+                    self.mesh.stop()
                 finally:
-                    self.api.close()
+                    try:
+                        self.embedded.stop()
+                    finally:
+                        self.api.close()

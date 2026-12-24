@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import logging
 import os
@@ -280,6 +281,20 @@ class RdpService:
             "",
         )
 
+    def connect_mesh(self, name: str, virtual_ip: str, username: str = "") -> Path:
+        """通过 EasyTier 虚拟 IP 发起 RDP（用户名留空时由 mstsc 弹窗询问）。"""
+        try:
+            address = ipaddress.ip_address(str(virtual_ip).strip())
+        except ValueError as exc:
+            raise RdpError("组网设备虚拟 IP 无效") from exc
+        if address.version != 4 or address.is_loopback or address.is_multicast or address.is_unspecified:
+            raise RdpError("组网设备虚拟 IP 无效")
+        return self._launch(
+            (name or "组网设备").strip() or "组网设备",
+            f"{address}:{_RDP_DEFAULT_PORT}",
+            username,
+        )
+
     def _launch(self, name: str, target: str, username: str) -> Path:
         mstsc = self.find_mstsc()
         if not mstsc:
@@ -347,4 +362,3 @@ class RdpService:
         if self._box is None:
             self._box = _PasswordBox()
         return self._box
-

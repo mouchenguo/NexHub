@@ -157,7 +157,7 @@ OSS_PREFIX=nexhub/shares
     <div class="card-head"><div><h2>安全与部署建议</h2><p>生产环境上线前逐项确认</p></div></div>
     <ul class="rules">
         <li>修改初始管理员密码：在「用户管理」中为 admin 重置强密码。</li>
-        <li>使用 HTTPS 部署管理后台，并设置安全 Cookie：<code>NEXHUB_COOKIE_SECURE=true</code>。</li>
+        <li>管理后台与网盘登录 Cookie 的 <code>Secure</code> 标志按请求协议自动设置；生产环境请通过 HTTPS 访问，并让反向代理保留 <code>X-Forwarded-Proto</code>。</li>
         <li>使用反向代理限制 <code>/admin</code> 的访问来源（IP 白名单 / VPN）。</li>
         <li>OSS 密钥仅存放在 ECS 环境变量，切勿提交到 Git 或写入客户端配置。</li>
         <li>定期备份 <code>{{ cfg.db_path }}</code> 与 OSS 元数据。</li>

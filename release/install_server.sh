@@ -73,7 +73,6 @@ NEXHUB_ADMIN_USERNAME=admin
 NEXHUB_ADMIN_PASSWORD=$ADMIN_PASSWORD
 NEXHUB_SECRET_KEY=$DB_SECRET
 NEXHUB_TOKEN_TTL_HOURS=168
-NEXHUB_COOKIE_SECURE=false
 NEXHUB_REGISTRATION_AUTO_APPROVE=0
 NEXHUB_TRUSTED_PROXY_IPS=127.0.0.1,::1
 EOF
@@ -138,6 +137,12 @@ map $http_upgrade $connection_upgrade {
     '' close;
 }
 
+# 位于外层 HTTPS 代理之后时保留其传入的协议；直连 80/8000 则回退到 $scheme。
+map $http_x_forwarded_proto $nexhub_forwarded_proto {
+    default $http_x_forwarded_proto;
+    "" $scheme;
+}
+
 server {
     listen 80 default_server;
     listen 8000;
@@ -154,7 +159,7 @@ server {
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $nexhub_forwarded_proto;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
     }

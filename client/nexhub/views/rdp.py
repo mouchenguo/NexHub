@@ -112,7 +112,7 @@ class RdpHostDialog(GlassDialog):
             form_field(
                 "NPS 隧道地址（自动读取）",
                 self.nps_target_edit,
-                "在「设置 → NPC 管理」填写隧道映射后的公网地址，例如 sh.example.com:3389",
+                "在“设置 → NPC 管理”填写隧道映射后的公网地址，例如 sh.example.com:3389",
             )
         )
         self.nps_check.toggled.connect(self._sync_nps)
@@ -139,7 +139,7 @@ class RdpHostDialog(GlassDialog):
         self.nps_target_edit.setText(target)
         if checked and not target:
             self.nps_target_edit.setPlaceholderText(
-                "未配置，请先到「设置 → NPC 管理」填写 RDP/NPS 隧道地址"
+                "未配置，请先到“设置 → NPC 管理”填写 RDP/NPS 隧道地址"
             )
 
     def _save(self) -> None:
@@ -174,18 +174,20 @@ class RdpPage(BasePage):
     def __init__(self, ctx, parent=None):
         self._hosts: list[RdpHost] = []
         self._online_devices: list[dict] = []
+        self._mesh_peers: list[dict] = []
         self._online_worker: FunctionWorker | None = None
+        self._mesh_worker: FunctionWorker | None = None
         super().__init__(ctx, parent)
         self._online_timer = QTimer(self)
         self._online_timer.setInterval(20_000)
         self._online_timer.timeout.connect(self._load_online)
 
     def build(self) -> None:
-        toolbar, toolbar_layout = make_card(14, 8)
+        toolbar, toolbar_layout = make_card(16, 8)
         row = QHBoxLayout()
-        row.setSpacing(9)
+        row.setSpacing(8)
         self.search = SearchLineEdit()
-        self.search.setPlaceholderText("搜索主机名称、地址或备注...")
+        self.search.setPlaceholderText("搜索主机名、地址或备注")
         self.search.setFixedWidth(330)
         self.search.textChanged.connect(self._render)
         row.addWidget(self.search)
@@ -204,6 +206,23 @@ class RdpPage(BasePage):
         )
         toolbar_layout.addLayout(row)
         self.content_layout.addWidget(toolbar)
+
+        # 组网在线可直连设备（免配置一键远程）
+        self.mesh_section = QWidget()
+        ms_layout = QVBoxLayout(self.mesh_section)
+        ms_layout.setContentsMargins(0, 0, 0, 0)
+        ms_layout.setSpacing(8)
+        ms_layout.addWidget(StrongBodyLabel("组网在线设备 · 免配置一键远程"))
+        self.mesh_summary = CaptionLabel("")
+        ms_layout.addWidget(self.mesh_summary)
+        self.mesh_list_host = QWidget()
+        self.mesh_list_layout = QVBoxLayout(self.mesh_list_host)
+        self.mesh_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.mesh_list_layout.setSpacing(10)
+        ms_layout.addWidget(self.mesh_list_host)
+        self.mesh_section.hide()
+        self.content_layout.addWidget(self.mesh_section)
+
         self.content_layout.addWidget(StrongBodyLabel("在线设备 · 同账号"))
         self.online_summary = CaptionLabel("正在读取同账号在线设备...")
         self.content_layout.addWidget(self.online_summary)
@@ -230,9 +249,8 @@ class RdpPage(BasePage):
         self.content_layout.addWidget(self.list_host)
         self.empty = EmptyState(
             "还没有静态 RDP 主机",
-            "保存常用 Windows 远程桌面地址，之后一键通过 mstsc 连接。",
+            "点击上方“新建 RDP 主机”保存常用 Windows 远程桌面地址，之后一键通过 mstsc 连接。",
             FIF.PROJECTOR,
-            make_button("新建 RDP 主机", primary=True, icon=FIF.ADD, on_click=self._add),
         )
         self.empty.hide()
         self.content_layout.addWidget(self.empty)
@@ -251,6 +269,104 @@ class RdpPage(BasePage):
         self._hosts = self.ctx.rdp.list_hosts()
         self._render()
         self._load_online()
+        self._load_mesh_peers()
+
+    def _load_mesh_peers(self) -> None:
+        if not self.ctx.online or not hasattr(self.ctx, "mesh"):
+            self._mesh_peers = []
+            self._render_mesh_peers()
+            return
+        if self._mesh_worker and self._mesh_worker.isRunning():
+            return
+        worker = FunctionWorker(self.ctx.mesh.list_networks, parent=self)
+        worker.succeeded.connect(self._on_mesh_loaded)
+        self._mesh_worker = worker
+        worker.start()
+
+    def _on_mesh_loaded(self, data: object) -> None:
+        items = data.get("items") if isinstance(data, dict) else None
+        items = items if isinstance(items, list) else []
+        try:
+            my_device_id = self.ctx.mesh.device_id
+        except Exception:  # noqa: BLE001
+            my_device_id = str(getattr(self.ctx.config, "device_id", "") or "")
+        peers: list[dict] = []
+        for net in items:
+            if not isinstance(net, dict) or not net.get("local_connected"):
+                continue
+            net_name = str(net.get("name") or "组网")
+            for m in net.get("members") or []:
+                if not isinstance(m, dict):
+                    continue
+                if not m.get("enabled", True) or not m.get("online"):
+                    continue
+                if my_device_id and m.get("device_id") == my_device_id:
+                    continue
+                vip = str(m.get("virtual_ip") or "").strip()
+                if not vip:
+                    continue
+                peers.append({
+                    "device_name": str(m.get("device_name") or "组网设备"),
+                    "username": str(m.get("username") or ""),
+                    "display_name": str(m.get("display_name") or m.get("username") or "成员"),
+                    "virtual_ip": vip,
+                    "network_name": net_name,
+                })
+        self._mesh_peers = peers
+        self._render_mesh_peers()
+
+    def _render_mesh_peers(self) -> None:
+        clear_layout(self.mesh_list_layout)
+        if not self._mesh_peers:
+            self.mesh_section.hide()
+            return
+        self.mesh_summary.setText(f"共 {len(self._mesh_peers)} 台已连组网的在线电脑，点击即可通过虚拟 IP 直连")
+        for peer in self._mesh_peers:
+            card, layout = make_card(16, 6, radius=14)
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            row.addWidget(icon_widget(FIF.PROJECTOR, 26))
+            info = QVBoxLayout()
+            info.setSpacing(3)
+            title_row = QHBoxLayout()
+            title_row.setSpacing(8)
+            title_row.addWidget(StrongBodyLabel(peer["device_name"]))
+            title_row.addWidget(status_pill(f"组网 {peer['network_name']}", FIF.CONNECT, "success"))
+            title_row.addStretch(1)
+            info.addLayout(title_row)
+            sub = CaptionLabel(f"成员 {peer['display_name']}  ·  虚拟 IP {peer['virtual_ip']}")
+            sub.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            info.addWidget(sub)
+            row.addLayout(info, 1)
+            row.addWidget(
+                make_button(
+                    "一键远程",
+                    primary=True,
+                    icon=FIF.PROJECTOR,
+                    on_click=lambda _c=False, p=peer: self._connect_mesh_peer(p),
+                )
+            )
+            layout.addLayout(row)
+            self.mesh_list_layout.addWidget(card)
+        self.mesh_section.show()
+
+    def _connect_mesh_peer(self, peer: dict) -> None:
+        try:
+            self.ctx.rdp.connect_mesh(
+                peer["device_name"],
+                peer["virtual_ip"],
+                peer.get("username") or "",
+            )
+        except RdpError as exc:
+            InfoBar.error(
+                "远程桌面启动失败",
+                str(exc),
+                parent=self,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=4500,
+            )
+            return
+        self.ctx.notify(f"已启动 RDP：{peer['device_name']}（{peer['virtual_ip']}）", "success")
 
     def _load_online(self) -> None:
         if self._online_worker and self._online_worker.isRunning():

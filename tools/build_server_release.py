@@ -50,6 +50,7 @@ def main() -> int:
     latest_path = RELEASE / "latest.json"
     latest = json.loads(latest_path.read_text(encoding="utf-8"))
     latest["server_sha256"] = sha256(DEPLOY)
+    latest["server_size"] = DEPLOY.stat().st_size
     latest_path.write_text(json.dumps(latest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not DEFAULT_KEY.is_file():
         raise SystemExit(

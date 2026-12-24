@@ -586,13 +586,9 @@ class DashboardPage(BasePage):
         storage_layout.addWidget(header)
 
         ring_row = QHBoxLayout()
-        ring_row.setSpacing(18)
+        ring_row.setSpacing(16)
         self.overview_ring = ProgressRing(storage_card)
-        self.overview_ring.setFixedSize(78, 78)
-        self.overview_ring.setStrokeWidth(7)
-        self.overview_ring.setRange(0, 100)
-        self.overview_ring.setTextVisible(True)
-        ring_row.addWidget(self.overview_ring)
+        self.overview_ring.hide()
 
         mid_col = QVBoxLayout()
         mid_col.setSpacing(7)

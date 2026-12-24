@@ -249,6 +249,12 @@ class ApiClient:
     def delete_drive_file(self, file_id: int) -> dict:
         return self._request("DELETE", f"/api/drive/files/{file_id}")
 
+    def drive_download_url(self, file_id: int) -> str:
+        return self._url(f"/api/drive/files/{int(file_id)}/download")
+
+    def drive_download_headers(self) -> dict[str, str]:
+        return self._headers()
+
     def delete_share(self, share_id: int) -> dict:
         return self._request("DELETE", f"/api/shares/{share_id}")
 
@@ -301,6 +307,89 @@ class ApiClient:
     def set_nps_tunnel_enabled(self, tunnel_id: int, enabled: bool) -> dict:
         action = "start" if enabled else "stop"
         return self._request("POST", f"/api/tunnels/{tunnel_id}/{action}")
+
+    def nps_node_status(self) -> dict:
+        return self._request("GET", "/api/tunnels/node", timeout=6)
+
+    def check_nps_port(self, port: int, exclude_id: int = 0) -> dict:
+        return self._request(
+            "GET",
+            "/api/tunnels/check-port",
+            params={"port": int(port), "exclude_id": int(exclude_id)},
+            timeout=6,
+        )
+
+    # ------------------------------------------------------------------ EasyTier 组网
+    def mesh_list_networks(self) -> dict:
+        return self._request("GET", "/api/mesh/networks")
+
+    def mesh_create_network(self, name: str, device_id: str, device_name: str) -> dict:
+        return self._request(
+            "POST",
+            "/api/mesh/networks",
+            json={"name": name, "device_id": device_id, "device_name": device_name},
+        )
+
+    def mesh_bootstrap(self, network_id: int, device_id: str) -> dict:
+        return self._request(
+            "GET",
+            f"/api/mesh/networks/{int(network_id)}/bootstrap",
+            params={"device_id": device_id},
+            timeout=10,
+        )
+
+    def mesh_create_invite(self, network_id: int, expires_hours: int = 24, max_uses: int = 1) -> dict:
+        return self._request(
+            "POST",
+            f"/api/mesh/networks/{int(network_id)}/invites",
+            json={"expires_hours": int(expires_hours), "max_uses": int(max_uses)},
+        )
+
+    def mesh_list_invites(self, network_id: int) -> dict:
+        return self._request("GET", f"/api/mesh/networks/{int(network_id)}/invites")
+
+    def mesh_revoke_invite(self, invite_id: int) -> dict:
+        return self._request("DELETE", f"/api/mesh/invites/{int(invite_id)}")
+
+    def mesh_accept_invite(self, code: str, device_id: str, device_name: str) -> dict:
+        return self._request(
+            "POST",
+            "/api/mesh/invites/accept",
+            json={"code": code, "device_id": device_id, "device_name": device_name},
+        )
+
+    def mesh_update_member(self, network_id: int, member_id: int, payload: dict) -> dict:
+        return self._request(
+            "PATCH",
+            f"/api/mesh/networks/{int(network_id)}/members/{int(member_id)}",
+            json=payload,
+        )
+
+    def mesh_remove_member(self, network_id: int, member_id: int) -> dict:
+        return self._request(
+            "DELETE", f"/api/mesh/networks/{int(network_id)}/members/{int(member_id)}"
+        )
+
+    def mesh_rotate_secret(self, network_id: int) -> dict:
+        return self._request("POST", f"/api/mesh/networks/{int(network_id)}/rotate-secret")
+
+    def mesh_leave_network(self, network_id: int, device_id: str) -> dict:
+        return self._request(
+            "POST",
+            f"/api/mesh/networks/{int(network_id)}/leave",
+            json={"device_id": device_id},
+        )
+
+    def mesh_delete_network(self, network_id: int) -> dict:
+        return self._request("DELETE", f"/api/mesh/networks/{int(network_id)}")
+
+    def mesh_heartbeat(self, network_id: int, device_id: str) -> dict:
+        return self._request(
+            "POST",
+            f"/api/mesh/networks/{int(network_id)}/heartbeat",
+            json={"device_id": device_id},
+            timeout=5,
+        )
 
     # ------------------------------------------------------------------ 账号
     def download_records(self) -> list[dict]:

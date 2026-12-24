@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PyQt6.QtCore import QRectF, QSize, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QIntValidator, QKeyEvent, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QRectF, QSize, QTimer, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIntValidator, QKeyEvent, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -29,6 +29,7 @@ from qfluentwidgets import (
     PasswordLineEdit,
     SearchLineEdit,
     SegmentedWidget,
+    Slider,
     StrongBodyLabel,
     SwitchButton,
     TitleLabel,
@@ -61,12 +62,16 @@ from ..widgets.common import (
     status_pill,
 )
 from ..widgets.surface import (
+    BUTTON_RADIUS_MAX,
+    BUTTON_RADIUS_MIN,
     apply_window_surface,
     connect_surface_changed,
     current_surface_mode,
     glass_control_qss,
+    normalize_button_radius,
     paint_ambient_backdrop,
     paint_glass_panel,
+    set_global_button_radius,
 )
 from ..workers import FunctionWorker
 from .npc import NpcSettingsPanel
@@ -557,7 +562,7 @@ class SettingsCenter(QWidget):
             "设置",
             [
                 ("general", FIF.SETTING, "通用", "开机启动、工作空间选项卡与本地目录", "启动 自启 托盘 工作空间 选项卡"),
-                ("appearance", FIF.BRIGHTNESS, "外观", "深浅主题、列表排版布局与表面质感", "主题 深色 浅色 排版 紧凑 宽松 液态玻璃"),
+                ("appearance", FIF.BRIGHTNESS, "外观", "深浅主题、列表排版、表面质感与按键圆角", "主题 深色 浅色 排版 紧凑 宽松 液态玻璃 圆角 按键 个性化"),
                 ("transfer", FIF.DOWNLOAD, "下载与传输", "默认下载路径、本地代理端口与 OSS 传输说明", "下载 目录 路径 代理 oss"),
             ],
         )
@@ -948,8 +953,42 @@ class SettingsCenter(QWidget):
         self.surface_segment.currentItemChanged.connect(self._on_surface_segment)
         surface_group.add_row(
             "卡片与窗体表面风格",
-            "液态玻璃模式下全界面启用极光底景、半透磨砂卡片与边缘高光折射",
+            "开启柔和渐变背景与薄晶玻璃按键；切换经典实色可获得纯色平面界面",
             self.surface_segment,
+        )
+
+        # 按键圆角滑块 + 实时数值 + 示例按键预览
+        radius_box = QWidget()
+        radius_row = QHBoxLayout(radius_box)
+        radius_row.setContentsMargins(0, 0, 0, 0)
+        radius_row.setSpacing(12)
+        self.button_radius_slider = Slider(Qt.Orientation.Horizontal, radius_box)
+        self.button_radius_slider.setRange(BUTTON_RADIUS_MIN, BUTTON_RADIUS_MAX)
+        self.button_radius_slider.setFixedWidth(156)
+        self.button_radius_slider.valueChanged.connect(self._on_button_radius_changed)
+        radius_row.addWidget(self.button_radius_slider)
+
+        self.button_radius_value = CaptionLabel("16 px")
+        rad_font = QFont(self.button_radius_value.font())
+        rad_font.setPixelSize(12)
+        self.button_radius_value.setFont(rad_font)
+        self.button_radius_value.setFixedWidth(48)
+        radius_row.addWidget(self.button_radius_value)
+
+        self.radius_preview_btn = make_button("示例按键", primary=True)
+        self.radius_preview_btn.setFixedHeight(32)
+        self.radius_preview_btn.setCursor(Qt.CursorShape.ArrowCursor)
+        radius_row.addWidget(self.radius_preview_btn)
+
+        self._radius_save_timer = QTimer(self)
+        self._radius_save_timer.setSingleShot(True)
+        self._radius_save_timer.setInterval(180)
+        self._radius_save_timer.timeout.connect(self._save_button_radius)
+
+        surface_group.add_row(
+            "按键圆角",
+            "实时调节全软件按钮、状态胶囊、分段条与侧栏选中项的圆角弧度（4–20 px）",
+            radius_box,
         )
         layout.addWidget(surface_group)
 
@@ -974,16 +1013,20 @@ class SettingsCenter(QWidget):
         self.download_edit.setText(str(self.ctx.config.download_path))
         self.download_edit.setFixedWidth(280)
         path_row.addWidget(self.download_edit)
-        path_row.addWidget(make_button("浏览...", icon=FIF.FOLDER, on_click=self._choose_download))
+        path_row.addWidget(make_button("选择目录", icon=FIF.FOLDER, on_click=self._choose_download))
         path_row.addWidget(
             make_button("保存", primary=True, icon=FIF.SAVE, on_click=self._save_transfer)
         )
         group.add_row("默认下载路径", "从共享广场或网盘下载文件时的默认保存目录", path_box)
 
+        port_label = CaptionLabel(f"127.0.0.1:{self.ctx.config.local_api_port}")
+        port_font = QFont(port_label.font())
+        port_font.setPixelSize(13)
+        port_label.setFont(port_font)
         group.add_row(
             "内嵌临时穿透端口",
             "用于本机临时穿透共享的本地监听端口",
-            StatusPill(f":{self.ctx.config.local_api_port}", FIF.SYNC, tone="accent"),
+            port_label,
         )
         group.add_widget(
             Banner(
@@ -1317,6 +1360,14 @@ class SettingsCenter(QWidget):
                 )
             finally:
                 self.surface_segment.blockSignals(False)
+        if hasattr(self, "button_radius_slider"):
+            radius = normalize_button_radius(getattr(self.ctx.config, "button_radius", 16))
+            self.button_radius_slider.blockSignals(True)
+            try:
+                self.button_radius_slider.setValue(radius)
+            finally:
+                self.button_radius_slider.blockSignals(False)
+            self.button_radius_value.setText(f"{radius} px")
 
     def _set_density(self, density: str) -> None:
         self.ctx.config.drive_density = "compact" if density == "compact" else "comfortable"
@@ -1345,6 +1396,20 @@ class SettingsCenter(QWidget):
             "已切换为液态微光表面" if mode == "liquid_glass" else "已切换为经典实色表面",
             "info",
         )
+
+    def _on_button_radius_changed(self, value: int) -> None:
+        radius = normalize_button_radius(value)
+        self.button_radius_value.setText(f"{radius} px")
+        self.ctx.config.button_radius = radius
+        set_global_button_radius(radius)
+        if hasattr(self, "_radius_save_timer"):
+            self._radius_save_timer.start()
+
+    def _save_button_radius(self) -> None:
+        try:
+            self.ctx.config.save()
+        except OSError:
+            pass
 
     def _on_autostart_changed(self, enabled: bool) -> None:
         if self._syncing_autostart:

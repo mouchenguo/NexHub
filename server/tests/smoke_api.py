@@ -426,8 +426,24 @@ def main() -> int:
                 "一键自动配置幂等复用现有主机",
             )
             check(
-                nps_create.call_count == 1 and nps_tcp_create.call_count == 2,
+                nps_create.call_count == 1 and nps_tcp_create.call_count == 3,
                 "自动配置复用 NPS 主机与 TCP 隧道",
+            )
+            node_resp = client.get("/api/tunnels/node", headers=test_headers)
+            check(
+                node_resp.status_code == 200
+                and "server_addr" in node_resp.json().get("node", {}),
+                "获取唯一穿透节点信息",
+            )
+            reserved_check = client.get("/api/tunnels/check-port?port=80", headers=test_headers)
+            check(
+                reserved_check.status_code == 200 and reserved_check.json().get("occupied") is True,
+                "保留端口识别为已占用",
+            )
+            free_check = client.get("/api/tunnels/check-port?port=30055", headers=test_headers)
+            check(
+                free_check.status_code == 200 and free_check.json().get("available") is True,
+                "空闲外部端口识别为可用",
             )
 
             other = client.get("/api/tunnels", headers=demo_headers)
@@ -450,6 +466,10 @@ def main() -> int:
             data={"username": "admin", "password": "Admin@12345"},
         )
         check(admin_login.status_code == 303, "管理员登录")
+        check(
+            "secure" not in admin_login.headers.get("set-cookie", "").lower(),
+            "HTTP 管理后台登录 Cookie 不标记 Secure",
+        )
         admin_dashboard = client.get("/admin", cookies=admin_login.cookies)
         check(admin_dashboard.status_code == 200 and "仪表盘" in admin_dashboard.text, "后台仪表盘")
 
@@ -1009,6 +1029,10 @@ def main() -> int:
             web_login.status_code == 303 and "nexhub_admin" in web_login.cookies,
             "网页网盘登录写入会话 Cookie",
         )
+        check(
+            "secure" not in web_login.headers.get("set-cookie", "").lower(),
+            "HTTP 网页登录 Cookie 不标记 Secure",
+        )
         bad_login = client.post(
             "/drive/login",
             data={"username": "drive_user", "password": "wrong-pass"},
@@ -1029,6 +1053,22 @@ def main() -> int:
             and "readme.txt" in notes_page.text,
             "网页网盘按文件夹浏览文件",
         )
+        web_download = client.get(
+            f"/api/drive/files/{item['id']}/download",
+            cookies=web_login.cookies,
+        )
+        check(
+            web_download.status_code == 200 and web_download.content == b"hello drive",
+            "网页 Cookie 会话下载网盘文件不需要客户端版本头",
+        )
+        old_bearer_drive = client.get(
+            "/api/drive",
+            headers={
+                "Authorization": f"Bearer {drive_login_api.json()['token']}",
+                "X-NexHub-Client-Version": "0.0.1",
+            },
+        )
+        check(old_bearer_drive.status_code == 426, "旧桌面客户端 Bearer 请求仍强制更新")
         check(
             'id="quick-share-dialog"' in notes_page.text
             and 'id="quick-share-form"' in notes_page.text
@@ -1070,20 +1110,56 @@ def main() -> int:
             follow_redirects=False,
         )
         check(web_upload.status_code == 303, "网页上传文件到网盘")
+        proxied_upload = client.post(
+            "/drive/upload",
+            files={"files": ("proxied.txt", b"proxied-data", "text/plain")},
+            data={"target_path": ""},
+            cookies=web_login.cookies,
+            headers={
+                "Host": "nexhub.oyeah.top",
+                "Origin": "https://nexhub.oyeah.top",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            follow_redirects=False,
+        )
+        check(
+            proxied_upload.status_code == 303,
+            "HTTPS 反向代理下网页上传通过同源校验",
+        )
+        cross_origin_upload = client.post(
+            "/drive/upload",
+            files={"files": ("evil.txt", b"evil", "text/plain")},
+            data={"target_path": ""},
+            cookies=web_login.cookies,
+            headers={"Origin": "https://evil.example"},
+            follow_redirects=False,
+        )
+        check(
+            cross_origin_upload.status_code == 403
+            and "请求来源不合法" in cross_origin_upload.text,
+            "跨站 Origin 的网页上传仍被拒绝",
+        )
         after_web = client.get("/api/drive", headers=drive_headers).json()
         web_row = next((row for row in after_web["items"] if row["name"] == "web.txt"), None)
-        check(web_row is not None, "网页上传的文件出现在网盘")
+        proxied_row = next(
+            (row for row in after_web["items"] if row["name"] == "proxied.txt"), None
+        )
+        check(web_row is not None and proxied_row is not None, "网页上传的文件出现在网盘")
 
-        if web_row:
-            client.post(
-                "/drive/delete",
-                data={"file_id": web_row["id"]},
-                cookies=web_login.cookies,
-                follow_redirects=False,
-            )
+        for row in (web_row, proxied_row):
+            if row:
+                client.post(
+                    "/drive/delete",
+                    data={"file_id": row["id"]},
+                    cookies=web_login.cookies,
+                    follow_redirects=False,
+                )
         final_list = client.get("/api/drive", headers=drive_headers).json()
         check(
-            all(row["name"] != "web.txt" for row in final_list["items"]),
+            all(
+                row["name"] not in {"web.txt", "proxied.txt"}
+                for row in final_list["items"]
+            ),
             "网页删除网盘文件",
         )
 
@@ -1366,6 +1442,19 @@ def main() -> int:
         check(expired.status_code == 303, "轮换后管理会话失效")
 
         print("\nALL SERVER CHECKS PASSED")
+
+    with TestClient(app, base_url="https://testserver", follow_redirects=False) as https_client:
+        https_login = https_client.post(
+            "/drive/login",
+            data={"username": "drive_user", "password": "drive123456"},
+        )
+        check(
+            https_login.status_code == 303
+            and "secure" in https_login.headers.get("set-cookie", "").lower(),
+            "HTTPS 网页登录 Cookie 带 Secure 标志",
+        )
+        https_page = https_client.get("/drive")
+        check(https_page.status_code == 200, "HTTPS 网页登录后可访问网盘")
     return 0
 
 

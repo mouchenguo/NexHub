@@ -15,8 +15,25 @@ from .file_utils import ensure_unique_path, safe_join
 from .services.download_service import DownloadJob
 from .services.share_service import ShareService
 
+_ACTIVE_WORKERS: set[QThread] = set()
 
-class FunctionWorker(QThread):
+
+class _ManagedWorker(QThread):
+    """保活正在运行的 QThread，防止切换页面或快速刷新时被提前 GC 导致 qFatal。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.started.connect(self._on_thread_started)
+        self.finished.connect(self._on_thread_finished)
+
+    def _on_thread_started(self) -> None:
+        _ACTIVE_WORKERS.add(self)
+
+    def _on_thread_finished(self) -> None:
+        _ACTIVE_WORKERS.discard(self)
+
+
+class FunctionWorker(_ManagedWorker):
     """通用后台任务：执行任意可调用对象并返回结果。"""
 
     succeeded = pyqtSignal(object)
@@ -36,7 +53,7 @@ class FunctionWorker(QThread):
             self.failed.emit(str(exc) or exc.__class__.__name__)
 
 
-class ShareCreateWorker(QThread):
+class ShareCreateWorker(_ManagedWorker):
     """创建共享：扫描目录 + OSS 上传，全部在后台完成。"""
 
     progress_changed = pyqtSignal(int, str)
@@ -73,7 +90,7 @@ class ShareCreateWorker(QThread):
             self.failed.emit(str(exc) or exc.__class__.__name__)
 
 
-class DriveUploadWorker(QThread):
+class DriveUploadWorker(_ManagedWorker):
     """把本地文件上传到「我的网盘」（经 ECS 代理写入 OSS）。"""
 
     progress_changed = pyqtSignal(int, str)
@@ -102,7 +119,7 @@ class DriveUploadWorker(QThread):
             self.failed.emit(str(exc) or exc.__class__.__name__)
 
 
-class DownloadWorker(QThread):
+class DownloadWorker(_ManagedWorker):
     """流式下载/复制多个文件，支持进度与取消。"""
 
     progress_changed = pyqtSignal(int, int, str)  # done bytes, total bytes, current file

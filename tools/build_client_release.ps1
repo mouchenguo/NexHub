@@ -30,6 +30,7 @@ try {
         --hidden-import nexhub.plugin_host `
         --hidden-import nexhub.services.memory_optimizer `
         --hidden-import nexhub.npc_admin `
+        --hidden-import nexhub.easytier_admin `
         --hidden-import win32crypt `
         --hidden-import yaml `
         --exclude-module numpy `
@@ -56,9 +57,13 @@ if (-not (Test-Path $Exe)) {
     throw "Missing onedir output: $Exe"
 }
 
+$ReleaseDir = Join-Path $Root "release"
+New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
+
 $Portable = Join-Path $Dist "NexHub-v$Version-win64.zip"
 Remove-Item $Portable -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $AppDir "*") -DestinationPath $Portable -Force
+Copy-Item $Portable (Join-Path $ReleaseDir (Split-Path -Leaf $Portable)) -Force
 Write-Host "Portable: $Portable"
 
 if (-not $SkipInstaller) {
@@ -80,7 +85,9 @@ if (-not $SkipInstaller) {
     if (-not (Test-Path $Installer)) {
         throw "Missing installer: $Installer"
     }
+    Copy-Item $Installer (Join-Path $ReleaseDir (Split-Path -Leaf $Installer)) -Force
     Write-Host "Installer: $Installer"
 }
 
+Write-Host "Release dir synced: $ReleaseDir"
 Write-Host "Application folder: $AppDir"

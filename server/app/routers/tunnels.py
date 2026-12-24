@@ -7,8 +7,9 @@ NPS 主机（客户端）拥有唯一 vkey，多条 TCP 隧道共享同一主机
 from __future__ import annotations
 
 import re
+import socket
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .. import db
 from ..common import client_ip, tunnel_payload
@@ -23,12 +24,15 @@ from ..nps_api import (
     update_client,
 )
 from ..nps_hosts import ensure_host, get_host, host_payload, repair_host
-from ..nps_service import get_config as get_nps_config
+from ..nps_service import check_status as check_nps_status, get_config as get_nps_config
 from ..schemas import NpsTunnelCreateIn, NpsTunnelUpdateIn
 
 router = APIRouter(prefix="/api/tunnels", tags=["tunnels"])
 
 LOCAL_HOST_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
+RESERVED_EXTERNAL_PORTS = {
+    22, 53, 80, 443, 8000, 8001, 8024, 8025, 8026, 8027, 8080, 8081, 8090, 8443, 18000,
+}
 
 
 def _validate_local_host(value: str) -> str:
@@ -90,6 +94,52 @@ def _resolve_host(
     return host
 
 
+def _check_external_port(port: int, *, exclude_tunnel_id: int = 0) -> tuple[bool, str]:
+    port = int(port)
+    if port < 1024 or port > 65535:
+        return False, "1-1023 为系统保留端口，请使用 1024-65535"
+    if port in RESERVED_EXTERNAL_PORTS:
+        return False, f"端口 {port} 为服务器核心服务保留端口"
+    existing = db.query_one(
+        "SELECT id, name FROM nps_tunnels WHERE public_port = ? AND id != ? LIMIT 1",
+        (port, int(exclude_tunnel_id)),
+    )
+    if existing:
+        return False, f"已被穿透隧道「{existing.get('name') or existing['id']}」占用"
+    excluded_task_id = 0
+    if exclude_tunnel_id:
+        old_row = _row(int(exclude_tunnel_id))
+        if old_row and old_row.get("nps_task_id"):
+            excluded_task_id = int(old_row["nps_task_id"])
+    try:
+        for item in list_nps_tunnels("tcp"):
+            if int(item.get("Port") or 0) == port and _nps_row_id(item) != excluded_task_id:
+                return False, "已被 NPS 服务端现有隧道占用"
+    except NpsApiError:
+        pass
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+            return False, "服务器该端口已有程序正在监听"
+    except OSError:
+        pass
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("0.0.0.0", port))
+    except OSError:
+        return False, "服务器该端口已被系统进程占用"
+    finally:
+        sock.close()
+    return True, "外部端口空闲可用"
+
+
+def _suggest_free_port() -> int | None:
+    for candidate in range(settings.nps_tunnel_port_start, settings.nps_tunnel_port_end + 1):
+        ok, _ = _check_external_port(candidate)
+        if ok:
+            return candidate
+    return None
+
+
 def _create_tunnel_with_host(
     payload: NpsTunnelCreateIn,
     request: Request,
@@ -97,10 +147,19 @@ def _create_tunnel_with_host(
     *,
     host: dict | None = None,
 ) -> dict:
-    local_host = _validate_local_host(payload.local_host)
-    name = payload.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="隧道名称不能为空")
+    local_host = _validate_local_host(payload.local_host or "127.0.0.1")
+    name = payload.name.strip() or (
+        f"穿透-{payload.local_port}-{payload.public_port}"
+        if payload.public_port
+        else f"穿透-{payload.local_port}"
+    )
+    if payload.public_port is not None:
+        ok, reason = _check_external_port(int(payload.public_port))
+        if not ok:
+            raise HTTPException(
+                status_code=409,
+                detail=f"外部端口 {payload.public_port} 不可用：{reason}",
+            )
     server_addr, server_port = _nps_connection()
     host = host or _resolve_host(payload, user, server_addr, server_port)
     nps_client_id = int(host["nps_client_id"])
@@ -130,19 +189,30 @@ def _create_tunnel_with_host(
         # 主机是共享资源，数据库失败时不能删除主机/NPS 客户端。
         raise HTTPException(status_code=500, detail=f"保存隧道失败：{exc}") from exc
 
-    # 每条隧道都必须有对应的 TCP 任务；rdp_task 只表示用途，不再决定是否建任务。
+    # 每条隧道都必须有对应的 TCP 任务；指定了 public_port 时精确绑定该外部端口。
     try:
-        _create_rdp_task(
-            tunnel_id,
-            int(user["id"]),
-            nps_client_id,
-            local_host,
-            int(payload.local_port),
-            server_addr,
-        )
+        if payload.public_port is not None:
+            _create_tcp_task_on_port(
+                tunnel_id,
+                int(user["id"]),
+                nps_client_id,
+                local_host,
+                int(payload.local_port),
+                int(payload.public_port),
+            )
+        else:
+            _create_rdp_task(
+                tunnel_id,
+                int(user["id"]),
+                nps_client_id,
+                local_host,
+                int(payload.local_port),
+                server_addr,
+            )
     except (NpsApiError, ValueError) as exc:
         db.execute("DELETE FROM nps_tunnels WHERE id = ?", (tunnel_id,))
-        raise HTTPException(status_code=502, detail=f"创建 TCP 隧道任务失败：{exc}") from exc
+        status = 409 if payload.public_port is not None else 502
+        raise HTTPException(status_code=status, detail=f"创建 TCP 隧道任务失败：{exc}") from exc
 
     row = _row(tunnel_id)
     db.log_event(
@@ -162,6 +232,40 @@ def list_tunnels(user: dict = Depends(get_current_user)):
         (int(user["id"]),),
     )
     return {"items": [tunnel_payload(row) for row in rows]}
+
+
+@router.get("/node")
+def get_node_status(user: dict = Depends(get_current_user)):
+    cfg = get_nps_config()
+    probe = check_nps_status(timeout=1.5)
+    return {
+        "node": {
+            "name": "官方主节点 · 阿里云 ECS",
+            "server_addr": str(cfg.get("server_addr") or ""),
+            "server_port": int(cfg.get("server_port") or 8024),
+            "domain": str(cfg.get("domain") or cfg.get("server_addr") or ""),
+            "online": bool(probe.get("online")),
+            "bridge_latency_ms": probe.get("latency_ms"),
+            "message": str(probe.get("message") or ""),
+            "port_range": [settings.nps_tunnel_port_start, settings.nps_tunnel_port_end],
+        }
+    }
+
+
+@router.get("/check-port")
+def check_external_port(
+    port: int = Query(..., ge=1, le=65535),
+    exclude_id: int = Query(0, ge=0),
+    user: dict = Depends(get_current_user),
+):
+    available, reason = _check_external_port(port, exclude_tunnel_id=exclude_id)
+    return {
+        "port": int(port),
+        "available": available,
+        "occupied": not available,
+        "reason": reason,
+        "suggested_port": None if available else _suggest_free_port(),
+    }
 
 
 @router.post("")
@@ -312,6 +416,28 @@ def _repair_auto_tunnel(
     return tunnel
 
 
+def _create_tcp_task_on_port(
+    tunnel_id: int,
+    owner_id: int,
+    nps_client_id: int,
+    local_host: str,
+    local_port: int,
+    public_port: int,
+) -> int:
+    task = create_tcp_tunnel(
+        nps_client_id,
+        f"{local_host}:{local_port}",
+        int(public_port),
+        f"NexHub/{owner_id}/{local_port}->{public_port}"[:160],
+    )
+    task_id = int(task["id"])
+    db.execute(
+        "UPDATE nps_tunnels SET nps_task_id = ?, public_port = ? WHERE id = ?",
+        (task_id, int(public_port), tunnel_id),
+    )
+    return task_id
+
+
 def _create_rdp_task(
     tunnel_id: int,
     owner_id: int,
@@ -357,10 +483,47 @@ def edit_tunnel(
     if not tunnel:
         raise HTTPException(status_code=404, detail="隧道不存在")
     _require_owner(tunnel, user)
-    local_host = _validate_local_host(payload.local_host)
+    local_host = _validate_local_host(payload.local_host or "127.0.0.1")
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="隧道名称不能为空")
+
+    old_public = int(tunnel.get("public_port") or 0)
+    new_public = int(payload.public_port) if payload.public_port is not None else old_public
+    if payload.public_port is not None and new_public != old_public:
+        ok, reason = _check_external_port(new_public, exclude_tunnel_id=tunnel_id)
+        if not ok:
+            raise HTTPException(
+                status_code=409,
+                detail=f"外部端口 {new_public} 不可用：{reason}",
+            )
+
+    if (
+        new_public
+        and tunnel.get("nps_client_id")
+        and (
+            new_public != old_public
+            or int(tunnel.get("local_port") or 0) != int(payload.local_port)
+            or str(tunnel.get("local_host") or "") != local_host
+        )
+    ):
+        old_task_id = int(tunnel.get("nps_task_id") or 0)
+        if old_task_id:
+            try:
+                delete_tunnel(old_task_id)
+            except NpsApiError:
+                pass
+        try:
+            _create_tcp_task_on_port(
+                tunnel_id,
+                int(user["id"]),
+                int(tunnel["nps_client_id"]),
+                local_host,
+                int(payload.local_port),
+                new_public,
+            )
+        except NpsApiError as exc:
+            raise HTTPException(status_code=502, detail=f"重建 NPS TCP 任务失败：{exc}") from exc
 
     if tunnel.get("nps_client_id"):
         try:

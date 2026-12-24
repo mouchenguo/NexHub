@@ -26,6 +26,7 @@ client/dist/
 client/*.spec
 release/*.exe
 release/NexHub-v*-win64.zip
+release/Old/
 server/downloads/
 
 # IDE / OS

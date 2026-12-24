@@ -25,6 +25,7 @@ from .routers import (
     dashboard,
     devices,
     drive,
+    mesh,
     nps_hosts_api,
     public,
     shares,
@@ -34,6 +35,23 @@ from .routers import (
 from .update_apply import clear_pending
 
 logger = logging.getLogger("nexhub.server")
+
+
+def _origin_matches_host(candidate: str, host: str) -> bool:
+    """Accept an http/https Origin whose host:port equals the request Host.
+
+    TLS is terminated by the reverse proxy before the request reaches FastAPI,
+    so ``request.url.scheme`` can be ``http`` while the browser submits an
+    ``https://`` Origin. Comparing the full scheme would reject every
+    cookie-authenticated POST behind the HTTPS proxy.
+    """
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    return parsed.netloc.lower() == host.lower()
 
 
 def _report_migration_result(task: asyncio.Task) -> None:
@@ -89,6 +107,7 @@ for router in (
     admin_api.router,
     admin.router,
     drive.router,
+    mesh.router,
 ):
     app.include_router(router)
 
@@ -136,11 +155,10 @@ async def request_origin_guard(request: Request, call_next):
         fetch_site = request.headers.get("sec-fetch-site", "").lower()
         origin = request.headers.get("origin", "")
         referer = request.headers.get("referer", "")
-        expected_origin = f"{request.url.scheme}://{host}"
         if fetch_site and fetch_site not in {"same-origin", "none"}:
             return JSONResponse(status_code=403, content={"detail": "跨站请求已拒绝"})
         candidate = origin or referer
-        if candidate and not candidate.startswith(expected_origin + "/") and candidate != expected_origin:
+        if candidate and not _origin_matches_host(candidate, host):
             return JSONResponse(status_code=403, content={"detail": "请求来源不合法"})
     return await call_next(request)
 

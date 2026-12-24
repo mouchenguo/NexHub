@@ -2,25 +2,27 @@
 
 > Windows 桌面文件共享 & RDP 主机客户端 —— PyQt6 + PyQt-Fluent-Widgets + 内嵌 FastAPI + ECS 后端 + 阿里云 OSS + nps 内网穿透
 
-NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/文件夹，其他人通过桌面客户端或网页浏览、选择性下载；同时内置 RDP 主机管理，直接调用 Windows 原生 `mstsc.exe` 发起远程桌面，并支持经 NPS 隧道访问内网主机。
+NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/文件夹，其他人通过桌面客户端或网页浏览、选择性下载；同时内置 RDP 主机管理，直接调用 Windows 原生 `mstsc.exe` 发起远程桌面，并支持经 NPS 隧道访问内网主机；另内置基于 EasyTier 的「组网」虚拟局域网，用邀请码把多台电脑连成同一私有网络。
 
 **Fluent Design · 默认深色主题 · FluentWindow 可折叠侧边栏 · 圆角卡片 · 深浅主题一键切换 · OSS 密钥只存在 ECS 后端**
 
 [![GitHub Release](https://img.shields.io/github/v/release/mouchenguo/NexHub?include_prereleases&label=release)](https://github.com/mouchenguo/NexHub/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](https://github.com/mouchenguo/NexHub/releases/tag/v0.1.9-beta)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)](https://github.com/mouchenguo/NexHub/releases)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)](https://www.python.org/)
 
 ## 下载
 
 | 文件 | 说明 |
 | --- | --- |
-| [`NexHub-Setup-0.1.9-beta.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-Setup-0.1.9-beta.exe) | Windows 10 / 11 x64 安装包（推荐） |
-| [`NexHub-v0.1.9-beta-win64.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-v0.1.9-beta-win64.zip) | onedir 便携版 |
-| [`NexHub-v0.1.9-beta.exe`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-v0.1.9-beta.exe) | 旧客户端单文件回退（优化后 onefile） |
-| [`NexHub-Server-Deploy.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-Server-Deploy.zip) | 服务端一键部署包（含安装脚本） |
-| [`NexHub-Server-Bundle.zip`](https://github.com/mouchenguo/NexHub/releases/download/v0.1.9-beta/NexHub-Server-Bundle.zip) | 仅服务端程序包，适合手动升级 |
+| [`NexHub-Setup-0.3.2.exe`](https://nexhub.oyeah.top/nexhub/downloads/NexHub-Setup-0.3.2.exe) | Windows 10 / 11 x64 安装包（推荐） |
+| [`NexHub-v0.3.2-win64.zip`](https://nexhub.oyeah.top/nexhub/downloads/NexHub-v0.3.2-win64.zip) | onedir 便携版 |
+| [`NexHub-v0.3.2.exe`](https://nexhub.oyeah.top/nexhub/downloads/NexHub-v0.3.2.exe) | 旧客户端单文件回退（优化后 onefile） |
+| [`NexHub-Server-Deploy.zip`](https://nexhub.oyeah.top/nexhub/downloads/NexHub-Server-Deploy.zip) | 服务端一键部署包（含安装脚本） |
+| [`NexHub-Server-Bundle.zip`](https://nexhub.oyeah.top/nexhub/downloads/NexHub-Server-Bundle.zip) | 仅服务端程序包，适合手动升级 |
 
-> GitHub Release 同时保留安装包、onedir 便携版和旧客户端单文件回退资产；旧客户端通过 `latest.json` 继续获得优化后的单文件 exe。
+> 上述 v0.3.2 文件已发布到[站内下载页](https://nexhub.oyeah.top/nexhub/downloads)；GitHub Release 后续同步时也会保留安装包、onedir 便携版和旧客户端单文件回退资产；旧客户端通过 `latest.json` 继续获得优化后的单文件 exe。
+>
+> v0.3.2 修复：在登录、注册和设置里手动填写的官方 HTTP 地址（如 `http://47.108.130.177:80`）也会立即规范为 `https://nexhub.oyeah.top`，无需手动改协议，避免组网连接提示「组网密钥只能通过 HTTPS 获取，请使用 HTTPS 域名访问」。
 
 ## 网页入口
 
@@ -63,6 +65,10 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 | --- |
 | ![](docs/screenshots/client_register.png) |
 
+| 客户端 · 组网（EasyTier 虚拟局域网） |
+| --- |
+| ![](docs/screenshots/client_mesh_dark.png) |
+
 | 客户端 · RDP 主机 | 客户端 · 插件广场 |
 | --- | --- |
 | ![](docs/screenshots/client_rdp_dark.png) | ![](docs/screenshots/client_toolbox_dark.png) |
@@ -85,7 +91,7 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 - **单实例运行**：重复启动不会创建新窗口，而是通过本地 IPC 唤起已有实例（包括已关闭窗口并隐藏到托盘的情况）。
 - **窗口行为**：最小化保留在任务栏；点击关闭按钮才隐藏到托盘；托盘菜单仅保留「显示 NexHub / 退出 NexHub」。设置 → 启动可开启开机自启，自启时只驻留托盘。
 - **安装布局**：正式安装包使用 Inno Setup 安装到 `C:\Program Files\NexHub`，程序采用 onedir 拆分文件；配置、日志、插件和演示数据保留在 `%APPDATA%\NexHub`，避免向 Program Files 写入用户数据。
-- **检查更新与下载页**：设置 → 关于与本地数据 → 检查更新，读取并验证 `服务器地址/downloads/latest.json` 的 Ed25519 签名；启动后自动检查一次。新版本优先下载 Inno Setup 安装包并安装到 `Program Files`，旧版客户端仍使用 `download_url` 指向的单文件 exe 过渡。当前最新客户端与服务端均为 `v0.1.9-beta` 预发行版。
+- **检查更新与下载页**：设置 → 关于与本地数据 → 检查更新，读取并验证 `服务器地址/downloads/latest.json` 的 Ed25519 签名；启动后自动检查一次。新版本优先下载 Inno Setup 安装包并安装到 `Program Files`，旧版客户端仍使用 `download_url` 指向的单文件 exe 过渡。当前最新客户端与服务端均为 `v0.3.2` 正式版。
 - **主页**：工作空间唯一固定入口，汇总账号/连接状态与侧栏项数；「功能导航」列出全部内置功能与已安装插件，标出「已显示 / 已隐藏 / 插件未加载」并支持一键恢复选项卡；底部提供「添加选项卡」「打开插件广场」，管理员额外可打开网页后台。
 - **仪表盘（管理员专属）**：全站用量（OSS 已用/配额/占比、活跃共享、累计下载、注册与待审核用户）、最近 30 条服务端系统日志、网页后台入口。普通用户看不到该页，接口调用返回 `403`。
 - **一键共享**：
@@ -98,6 +104,7 @@ NexHub 面向个人和可信好友小范围使用：在本机一键发布文件/
 - **我的网盘**：把文件上传到服务器 OSS（网盘），按文件夹组织文件并显示大小/上传时间；文件夹使用 Explorer 式交互，双击进入、面包屑返回、右键打开或刷新。双击文件或选择右键「共享」会先打开共享信息窗口，填写名称和说明后再创建共享页。共享对话框勾选「同时上传到我的网盘」时：临时穿透会额外上传一份到网盘，OSS 长期共享复用同一次上传（不会重复占用流量与配额）。服务端首次升级时会把现有 OSS 共享文件实际复制到发布者网盘的 `shared/<共享ID>/原路径`，原共享继续保留。
 - **共享广场**：卡片网格、搜索、排序、目录树浏览、勾选部分文件、自定义保存路径、流式下载与进度显示。
 - **RDP 主机**：本地保存主机名称、IP/域名、端口、用户名、加密密码和备注；新增/编辑/删除；一键调用 Windows 原生 `mstsc.exe`，优先生成临时 `.rdp` 文件并在会话结束后清理；支持勾选 NPS 隧道并使用 NPC 配置中的 RDP 隧道地址。
+- **组网（EasyTier）**：客户端随安装包内置 EasyTier 2.6.4 组件，登录后可在侧栏「组网」创建私有虚拟局域网、生成一次性邀请码邀请成员加入、为每台设备分配 `10.126.0.0/16` 内虚拟 IP，并查看成员在线状态、修改备注、启停成员与轮换密钥。成员间优先 P2P 打洞直连，无法直连时回退到自建 ECS 中继节点；支持把本机局域网网段共享给同网成员，以及从成员列表直接发起远程桌面连接（目标为该成员虚拟 IP）。EasyTier 以独立 Windows 服务 `NexHubEasyTier` 运行（首次启用经 UAC 安装到 `C:\Program Files\NexHub\EasyTier`，运行配置在 `C:\ProgramData\NexHub\EasyTier`），不依赖 NexHub 窗口常驻；控制面只保存成员、虚拟 IP 和加密后的网络密钥，不经过 EasyTier 业务流量，也不替代现有 NPS 隧道。
 - **工作空间（安装 ≠ 加载）**：插件「安装」只写入插件包，不再自动出现在侧栏；安装完成后询问「添加到工作空间」。侧栏由 `WorkspaceRegistry` 动态生成：主页与设置固定常显，我的共享/共享广场/RDP 主机/插件广场按需隐藏，插件选项卡仅对“已加载”插件出现。「添加选项卡」弹窗统一用勾选框控制内置页面与插件（勾选 = 加入工作空间，插件行右侧图标用于卸载）；插件页提供 manifest 快捷控件与实时指标，真正的插件 UI 仍在独立进程中运行。隐藏页面只移出侧栏，页面实例保留（滚动位置与输入不丢）。
 - **插件广场（独立页面）**：远程清单、搜索、分类、刷新、本地 ZIP 导入、安装/更新/加载状态展示。更新时保留原选项卡，运行中的插件自动重启；未加载的插件更新后不会新增选项卡。
 - **NPC 一键自动配置**：设置 → NPC 与内网穿透 → 「一键自动配置 NPC」；登录后点击即可请求 ECS，服务端幂等创建/修复当前设备的 NPS 主机和 TCP 隧道，客户端自动安装 NPC、写入 `npc.conf`、重启服务，并显示公网 RDP 地址，无需手动填写 vkey。
@@ -190,7 +197,7 @@ flowchart LR
 - 服务端 `/api/health`、登录/注册响应会返回 `api_version`、`min_client_version` 和 `features`；响应头同时带 `X-NexHub-Api-Version`。
 - 客户端请求带 `X-NexHub-Client-Version` / `X-NexHub-Client-Api-Version`，登录后读取并保存服务端兼容信息。
 - 旧服务端（没有 `api_version`）自动进入 legacy 兼容模式：登录、共享、下载、RDP、心跳等核心功能继续可用；NPC 一键自动配置保留尝试入口，若服务端确实不支持会提示升级服务端或手动配置。
-- 旧客户端仍可完成登录并在响应中获得 `update_required: true`、最低版本和更新地址；登录后所有业务接口返回 `426`，必须先升级才能继续使用。
+- 旧客户端仍可完成登录并在响应中获得 `update_required: true`、最低版本和更新地址；登录后所有桌面端 Bearer 业务接口返回 `426`，必须先升级才能继续使用。网页端使用浏览器 Cookie 会话，不受客户端版本头限制（浏览器下载链接无法附加自定义请求头）。
 - 设置 → ECS 服务器会显示服务端版本、API 版本和兼容提示。
 - 只有 API 发生不兼容变化时才递增 `API_VERSION`；每次发布仍应递增应用版本号，避免同名 beta 构建无法被更新检查区分。
 
@@ -415,7 +422,6 @@ cd D:\Code\Project\NexHub\client
 | `NEXHUB_SECRET_KEY` | Token 签名密钥（生产必须替换） |
 | `NEXHUB_WEB_BASE` | 分享链接使用的公网域名 |
 | `NEXHUB_TOKEN_TTL_HOURS` | 登录 token 有效期 |
-| `NEXHUB_COOKIE_SECURE` | HTTPS 环境建议设为 `true` |
 | `NEXHUB_REGISTRATION_AUTO_APPROVE` | `1`：注册自动审核通过；`0`：进入后台待审核（默认 `0`） |
 | `NEXHUB_UPDATE_MIRROR` | 服务端更新镜像目录，默认 `http://47.108.130.177/nexhub/downloads`；失败自动回退 GitHub Releases |
 | `NEXHUB_UPDATE_PIP` | `1`（默认）：`requirements.txt` 有变化时自动 `pip install`；`0`：只替换文件 |
@@ -511,7 +517,7 @@ python server\tests\preview_admin.py
 4. **共享访问**：每条共享有独立随机 token；客户端下载需要登录 + token，网页端 ` /s/<token>` 以链接本身作为访问凭证；取消共享后链接失效。
 5. **路径安全**：客户端与服务端均拒绝绝对路径、`..`、盘符路径；共享下载只能访问 manifest 中声明的文件。
 6. **流式传输**：客户端下载、ECS 代理、OSS 读取均按块传输，不把整个文件读入内存；OSS 上传在 ECS 使用临时文件 + oss2 分片上传，避免内存放大。
-7. **管理后台**：Cookie 设置为 `HttpOnly` + `SameSite=Lax`，生产 HTTPS 环境应开启 `NEXHUB_COOKIE_SECURE=true`；未登录访问自动跳转登录页。
+7. **管理后台**：Cookie 设置为 `HttpOnly` + `SameSite=Strict`，`Secure` 标志自动跟随请求协议（仅 HTTPS 才加）；反向代理需保留 `X-Forwarded-Proto`，未登录访问自动跳转登录页。
 8. **运行边界**：建议将 `/admin` 限制在 VPN / IP 白名单之后，管理后台与 API 使用 HTTPS 反向代理；nps 使用强 vkey。
 9. **文件大小约束**：OSS 单共享 `< 5GB`；单文件上传也限制 5GB；临时共享不设 5GB 限制但依赖 nps/主机带宽。
 10. **审计**：下载、共享、主机、OSS、管理员操作写入 `system_logs` / `download_logs`，可在后台筛选查看。

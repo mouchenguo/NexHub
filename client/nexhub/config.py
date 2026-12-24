@@ -16,6 +16,8 @@ from .paths import config_path, default_download_dir, remembered_avatar_path
 
 THEME_CHOICES = ("dark", "light", "system")
 SURFACE_CHOICES = ("solid", "liquid_glass")
+OFFICIAL_SERVER_URL = "https://nexhub.oyeah.top"
+_OFFICIAL_SERVER_HOSTS = frozenset({"nexhub.oyeah.top", "47.108.130.177"})
 
 
 def normalize_server_url(raw: str) -> str:
@@ -26,6 +28,27 @@ def normalize_server_url(raw: str) -> str:
     if not re.match(r"^https?://", value, re.IGNORECASE):
         value = "http://" + value
     return value
+
+
+def upgrade_legacy_official_server_url(raw: str) -> str:
+    """把旧版官方服务的明文 HTTP 地址升级为 HTTPS。
+
+    v0.3.0 的 EasyTier 连接要求通过 HTTPS 下发组网密钥。老客户端保存的
+    ``http://47.108.130.177:80`` 等地址会在升级后自动切换，避免用户看到
+    “组网密钥只能通过 HTTPS 获取”。自定义服务器保持原样，由用户明确选择协议。
+    """
+    value = normalize_server_url(raw)
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return value
+    if (parsed.scheme or "").lower() != "http":
+        return value
+    if (parsed.hostname or "").lower() not in _OFFICIAL_SERVER_HOSTS:
+        return value
+    return OFFICIAL_SERVER_URL
 
 
 def split_server_url(raw: str) -> tuple[str, str, int]:
@@ -49,7 +72,11 @@ def split_server_url(raw: str) -> tuple[str, str, int]:
 
 
 def build_server_url(scheme: str, host: str, port: int) -> str:
-    """由协议、IP/域名和端口生成统一 URL，始终保留端口。"""
+    """由协议、IP/域名和端口生成统一 URL，始终保留端口。
+
+    官方服务器的 HTTP 地址（包括登录、注册和设置里手动填写的）统一
+    规范为 HTTPS，避免组网密钥接口因明文协议而被拒绝。
+    """
     scheme = (scheme or "http").strip().lower()
     if scheme not in ("http", "https"):
         scheme = "http"
@@ -74,7 +101,7 @@ def build_server_url(scheme: str, host: str, port: int) -> str:
         port_value = 443 if scheme == "https" else 80
     if port_value < 1 or port_value > 65535:
         port_value = 443 if scheme == "https" else 80
-    return f"{scheme}://{value}:{port_value}"
+    return upgrade_legacy_official_server_url(f"{scheme}://{value}:{port_value}")
 
 
 @dataclass
@@ -143,6 +170,8 @@ class AppConfig:
     drive_density: str = "comfortable"
     # 表面材质模式：liquid_glass（液态玻璃）/ solid（经典实色）
     surface_mode: str = "liquid_glass"
+    # 按键与胶囊圆角（px，范围 4..20；>=16 时在标准高度下呈全圆角胶囊）
+    button_radius: int = 16
     liquid_glass_ready: bool = True
 
     # ------------------------------------------------------------------
@@ -164,7 +193,10 @@ class AppConfig:
         theme = str(raw.get("theme", "dark"))
         config = cls(
             theme=theme if theme in THEME_CHOICES else "dark",
-            server_url=normalize_server_url(str(raw.get("server_url", ""))) or "http://127.0.0.1",
+            server_url=upgrade_legacy_official_server_url(
+                str(raw.get("server_url", ""))
+            )
+            or "http://127.0.0.1",
             download_dir=str(raw.get("download_dir") or default_download_dir()),
             local_api_port=_as_int(raw.get("local_api_port"), 8765),
             nps=NpsConfig.from_dict(raw.get("nps")),
@@ -219,6 +251,7 @@ class AppConfig:
                 if raw.get("liquid_glass_ready")
                 else "liquid_glass"
             ),
+            button_radius=_button_radius(raw.get("button_radius")),
             liquid_glass_ready=True,
         )
         # 运行期标记，不是 dataclass 字段，因此不会被 to_dict() 写盘。
@@ -317,6 +350,10 @@ def _surface_mode(value: Any) -> str:
     return text if text in SURFACE_CHOICES else "liquid_glass"
 
 
+def _button_radius(value: Any) -> int:
+    return max(4, min(20, _as_int(value, 16)))
+
+
 def _saved_account(value: Any) -> dict[str, str]:
     if not isinstance(value, dict):
         return {}
@@ -327,5 +364,7 @@ def _saved_account(value: Any) -> dict[str, str]:
         "username": username,
         "display_name": str(value.get("display_name") or username).strip(),
         "role": str(value.get("role") or "user").strip(),
-        "server_url": str(value.get("server_url") or "").strip(),
+        "server_url": upgrade_legacy_official_server_url(
+            str(value.get("server_url") or "")
+        ),
     }

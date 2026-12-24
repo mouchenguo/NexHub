@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import socket
+import time
 from typing import Any
 
 from ..api_client import ApiClient, ApiError
-from ..config import AppConfig
+from ..config import AppConfig, split_server_url
 from .demo_store import DemoStore
 from .npc_service import NpcManager
 
@@ -52,23 +53,27 @@ class TunnelService:
         local_port: int,
         rdp_task: bool = False,
         host_id: int | None = None,
+        public_port: int | None = None,
     ) -> dict:
-        name = name.strip()
-        local_host = local_host.strip()
-        if not name:
-            raise ValueError("请填写隧道名称")
+        local_host = (local_host or "127.0.0.1").strip()
+        name = (name or "").strip() or (
+            f"穿透-{int(local_port)}-{int(public_port)}"
+            if public_port
+            else f"穿透-{int(local_port)}"
+        )
         if not local_host:
             raise ValueError("请填写本地服务 IP 或主机名")
         if self.online:
-            tunnel = self.api.create_nps_tunnel(
-                {
-                    "name": name,
-                    "local_host": local_host,
-                    "local_port": int(local_port),
-                    "rdp_task": bool(rdp_task),
-                    "host_id": int(host_id) if host_id else None,
-                }
-            )
+            payload: dict[str, Any] = {
+                "name": name,
+                "local_host": local_host,
+                "local_port": int(local_port),
+                "rdp_task": bool(rdp_task),
+                "host_id": int(host_id) if host_id else None,
+            }
+            if public_port is not None:
+                payload["public_port"] = int(public_port)
+            tunnel = self.api.create_nps_tunnel(payload)
             try:
                 self.apply_tunnel(tunnel)
                 if tunnel.get("public_address"):
@@ -78,7 +83,10 @@ class TunnelService:
                 tunnel["local_error"] = str(exc)
             return tunnel
         return self.demo.create_nps_tunnel(
-            name=name, local_host=local_host, local_port=int(local_port)
+            name=name,
+            local_host=local_host,
+            local_port=int(local_port),
+            public_port=public_port,
         )
 
     def ensure_local_tunnel(self, local_port: int = 3389, force: bool = False) -> dict | None:
@@ -123,23 +131,125 @@ class TunnelService:
         return result
 
     def update_tunnel(
-        self, tunnel: dict, name: str, local_host: str, local_port: int
+        self,
+        tunnel: dict,
+        name: str,
+        local_host: str,
+        local_port: int,
+        public_port: int | None = None,
     ) -> dict:
         if self.online:
-            return self.api.update_nps_tunnel(
-                int(tunnel["id"]),
-                {
-                    "name": name.strip(),
-                    "local_host": local_host.strip(),
-                    "local_port": int(local_port),
-                },
-            )
+            payload: dict[str, Any] = {
+                "name": name.strip(),
+                "local_host": local_host.strip(),
+                "local_port": int(local_port),
+            }
+            if public_port is not None:
+                payload["public_port"] = int(public_port)
+            return self.api.update_nps_tunnel(int(tunnel["id"]), payload)
         return self.demo.update_nps_tunnel(
             int(tunnel["id"]),
             name=name.strip(),
             local_host=local_host.strip(),
             local_port=int(local_port),
+            public_port=public_port,
         )
+
+    def probe_node(self) -> dict[str, Any]:
+        """探测唯一穿透节点状态与客户端实时延迟。"""
+        npc = self.npc.status()
+        if not self.online:
+            _, host, _ = split_server_url(self.config.server_url)
+            return {
+                "name": "官方穿透节点（离线演示）",
+                "server_addr": self.config.nps.server_addr or host or "127.0.0.1",
+                "server_port": int(self.config.nps.server_port or 8024),
+                "online": False,
+                "latency_ms": None,
+                "npc": npc,
+                "message": "登录后自动连接 ECS 穿透节点并每 60 秒测速",
+            }
+        started = time.perf_counter()
+        node: dict[str, Any] = {}
+        try:
+            payload = self.api.nps_node_status()
+            if isinstance(payload, dict) and isinstance(payload.get("node"), dict):
+                node = dict(payload["node"])
+        except Exception:
+            node = {}
+        http_ms = max(1, int(round((time.perf_counter() - started) * 1000)))
+        _, fallback_host, _ = split_server_url(self.config.server_url)
+        server_addr = str(node.get("server_addr") or self.config.nps.server_addr or fallback_host or "").strip()
+        server_port = int(node.get("server_port") or self.config.nps.server_port or 8024)
+        latency_ms = node.get("bridge_latency_ms")
+        online = bool(node.get("online"))
+        if server_addr:
+            t0 = time.perf_counter()
+            try:
+                with socket.create_connection((server_addr, server_port), timeout=2.5):
+                    latency_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+                    online = True
+            except OSError:
+                if latency_ms is None and online:
+                    latency_ms = http_ms
+        return {
+            "name": str(node.get("name") or "官方主节点 · 阿里云 ECS"),
+            "server_addr": server_addr,
+            "server_port": server_port,
+            "online": online,
+            "latency_ms": latency_ms,
+            "npc": npc,
+            "message": str(node.get("message") or ("节点在线" if online else "节点暂不可达")),
+        }
+
+    def check_ports(
+        self, local_port: int, public_port: int, exclude_id: int = 0
+    ) -> dict[str, Any]:
+        """同时检测本机服务端口是否监听、外部公网端口是否被占用。"""
+        local_listening = False
+        try:
+            with socket.create_connection(("127.0.0.1", int(local_port)), timeout=0.18):
+                local_listening = True
+        except OSError:
+            local_listening = False
+
+        if self.online:
+            res = self.api.check_nps_port(int(public_port), exclude_id=exclude_id)
+            return {
+                "local_port": int(local_port),
+                "local_listening": local_listening,
+                "public_port": int(public_port),
+                "public_available": bool(res.get("available")),
+                "public_occupied": bool(res.get("occupied")),
+                "reason": str(res.get("reason") or ""),
+                "suggested_port": res.get("suggested_port"),
+            }
+
+        reserved = {22, 53, 80, 443, 8000, 8001, 8024, 8025, 8026, 8027, 8080, 8081, 8090, 8443, 18000}
+        pub = int(public_port)
+        used = {
+            int(item.get("public_port") or 0)
+            for item in self.demo.list_nps_tunnels()
+            if int(item.get("id") or 0) != int(exclude_id)
+        }
+        if pub < 1024 or pub > 65535:
+            ok, reason = False, "1-1023 为系统保留端口，请使用 1024-65535"
+        elif pub in reserved:
+            ok, reason = False, f"端口 {pub} 为服务器核心服务保留端口"
+        elif pub in used:
+            ok, reason = False, "已被演示模式现有隧道占用"
+        else:
+            ok, reason = True, "外部端口空闲可用"
+        suggested = next((p for p in range(30000, 30101) if p not in used and p not in reserved), 30010)
+        return {
+            "local_port": int(local_port),
+            "local_listening": local_listening,
+            "public_port": pub,
+            "public_available": ok,
+            "public_occupied": not ok,
+            "reason": reason,
+            "suggested_port": None if ok else suggested,
+        }
 
     def set_enabled(self, tunnel: dict, enabled: bool) -> dict:
         if self.online:

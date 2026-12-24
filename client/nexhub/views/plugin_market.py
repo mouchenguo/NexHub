@@ -30,7 +30,7 @@ from qfluentwidgets import (
 from ..paths import user_plugins_dir
 from ..services.plugin_market import MarketPlugin, fetch_market_plugins
 from ..services.update_service import version_key
-from ..widgets.common import clear_layout, make_button, make_card, status_pill
+from ..widgets.common import EmptyState, ask_confirm, clear_layout, make_button, make_card, status_pill
 from ..widgets.plugin_controls import plugin_avatar
 from ..workers import FunctionWorker
 from .base import BasePage
@@ -68,25 +68,7 @@ class PluginMarketPage(BasePage):
 
     # ------------------------------------------------------------------ 构建
     def build(self) -> None:
-        top, top_layout = make_card(20, 8)
-        row = QHBoxLayout()
-        text_box = QVBoxLayout()
-        text_box.setSpacing(2)
-        text_box.addWidget(StrongBodyLabel("插件广场"))
-        text_box.addWidget(
-            BodyLabel("插件在独立进程中运行；安装后不会自动出现在侧栏。")
-        )
-        row.addLayout(text_box)
-        row.addStretch(1)
-        row.addWidget(
-            make_button(
-                "导入本地 ZIP",
-                primary=True,
-                icon=FIF.ADD,
-                on_click=self._import_local,
-            )
-        )
-        row.addWidget(
+        self.add_header_action(
             make_button(
                 "打开插件目录",
                 transparent=True,
@@ -94,10 +76,18 @@ class PluginMarketPage(BasePage):
                 on_click=self._open_plugin_dir,
             )
         )
-        top_layout.addLayout(row)
-        self.content_layout.addWidget(top)
+        self.add_header_action(
+            make_button(
+                "导入本地 ZIP",
+                primary=True,
+                icon=FIF.ADD,
+                on_click=self._import_local,
+            )
+        )
 
+        toolbar, toolbar_layout = make_card(16, 8)
         search_row = QHBoxLayout()
+        search_row.setSpacing(8)
         self.search_edit = LineEdit()
         self.search_edit.setPlaceholderText("搜索插件名称、简介或 ID")
         self.search_edit.textChanged.connect(self._render_grid)
@@ -107,11 +97,12 @@ class PluginMarketPage(BasePage):
         self.category_combo.currentTextChanged.connect(self._render_grid)
         search_row.addWidget(self.category_combo, 1)
         search_row.addWidget(
-            make_button("刷新广场", icon=FIF.SYNC, on_click=self._load_market)
+            make_button("刷新", transparent=True, icon=FIF.SYNC, on_click=self._load_market)
         )
-        self.content_layout.addLayout(search_row)
+        toolbar_layout.addLayout(search_row)
+        self.content_layout.addWidget(toolbar)
 
-        self.status_label = CaptionLabel("打开本页后加载远程清单。")
+        self.status_label = CaptionLabel("独立进程运行，安装后由你决定是否加入工作空间")
         self.status_label.setWordWrap(True)
         self.content_layout.addWidget(self.status_label)
 
@@ -135,7 +126,7 @@ class PluginMarketPage(BasePage):
             return
         url = self.ctx.config.plugin_market_url
         self._source = url
-        self.status_label.setText(f"正在读取插件广场：{url}")
+        self.status_label.setText("正在读取远程插件清单")
         self._worker = FunctionWorker(fetch_market_plugins, url, parent=self)
         self._worker.succeeded.connect(self._on_loaded)
         self._worker.failed.connect(self._on_failed)
@@ -180,8 +171,11 @@ class PluginMarketPage(BasePage):
             )
         ]
         if not items:
-            empty = CaptionLabel("没有匹配的插件。" if self._items else "暂无远程插件。")
-            empty.setWordWrap(True)
+            empty = EmptyState(
+                "没有匹配的插件" if self._items else "暂无远程插件",
+                "可调整筛选条件，或点击右上角“导入本地 ZIP”安装扩展包。",
+                FIF.SHOPPING_CART,
+            )
             self.grid.addWidget(empty, 0, 0, 1, 2)
             return
         for index, item in enumerate(items):
@@ -352,14 +346,13 @@ class PluginMarketPage(BasePage):
             self.ctx.notify(f"插件重启失败：{exc}", "warning")
 
     def _ask_add_to_workspace(self, record) -> bool:
-        box = MessageBox(
-            "安装完成",
-            f"插件「{record.name}」安装完成。\n是否添加到工作空间？",
+        return ask_confirm(
             self,
+            "安装完成",
+            f"插件“{record.name}”安装完成。\n是否添加到工作空间？",
+            yes_text="添加到工作空间",
+            cancel_text="稍后",
         )
-        box.yesButton.setText("添加到工作空间")
-        box.cancelButton.setText("稍后")
-        return bool(box.exec())
 
     def _open_plugin_dir(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(user_plugins_dir())))

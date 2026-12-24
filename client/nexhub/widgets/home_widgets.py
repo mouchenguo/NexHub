@@ -18,6 +18,7 @@ from PyQt6.QtGui import (
     QPixmap,
 )
 from PyQt6.QtWidgets import (
+    QBoxLayout,
     QFileDialog,
     QHBoxLayout,
     QMenu,
@@ -95,12 +96,17 @@ class _BannerDot(QWidget):
         super().__init__(parent)
         self.index = index
         self._active = False
+        self._light_surface = False
         self.setFixedSize(22, 14)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_active(self, active: bool) -> None:
         self._active = active
         self.setFixedSize(22 if active else 12, 14)
+        self.update()
+
+    def set_light_surface(self, light: bool) -> None:
+        self._light_surface = bool(light)
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -112,11 +118,17 @@ class _BannerDot(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
+        if self._light_surface:
+            active_c = QColor(37, 99, 235, 220)
+            idle_c = QColor(15, 23, 42, 72)
+        else:
+            active_c = QColor(255, 255, 255, 240)
+            idle_c = QColor(255, 255, 255, 120)
         if self._active:
-            painter.setBrush(QColor(255, 255, 255, 240))
+            painter.setBrush(active_c)
             painter.drawRoundedRect(QRectF(2, 4, self.width() - 4, 6), 3, 3)
         else:
-            painter.setBrush(QColor(255, 255, 255, 120))
+            painter.setBrush(idle_c)
             painter.drawEllipse(QRectF((self.width() - 6) / 2, 4, 6, 6))
 
 
@@ -138,7 +150,7 @@ class PromoBannerCard(QWidget):
         self._hovered = False
 
         self.ctx = ctx
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(320)
         self.setFixedHeight(self.CARD_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -244,9 +256,9 @@ class PromoBannerCard(QWidget):
             [
                 BannerSlide(
                     slide_id="cloud",
-                    tag="云端协作 · 高速分发",
-                    title="NexHub 云端网盘与秒级共享",
-                    description="支持 5GB OSS 长期缓存与大文件 NPS 内网穿透，网页端与客户端均可按需下载。",
+                    tag="云端存储 · 文件共享",
+                    title="个人云盘与文件共享",
+                    description="支持 OSS 长期存储与大文件临时穿透，网页端与客户端均可按需下载。",
                     cta_text="进入我的网盘",
                     target_page="my_shares",
                     image_path=resource_path("banners/banner_cloud.png"),
@@ -254,9 +266,9 @@ class PromoBannerCard(QWidget):
                 ),
                 BannerSlide(
                     slide_id="rdp",
-                    tag="远程桌面 · 加密直连",
+                    tag="远程桌面 · 本地加密",
                     title="一键发起 Windows 远程桌面",
-                    description="本机 DPAPI + AES-GCM 加密凭据，自动感知同号在线设备并支持 NPS 穿透直连。",
+                    description="本机 DPAPI 与 AES-GCM 加密凭据，自动感知同号在线设备并支持穿透直连。",
                     cta_text="管理 RDP 主机",
                     target_page="rdp",
                     image_path=resource_path("banners/banner_rdp.png"),
@@ -264,9 +276,9 @@ class PromoBannerCard(QWidget):
                 ),
                 BannerSlide(
                     slide_id="plugins",
-                    tag="独立进程 · 自由扩展",
-                    title="模块化插件工作空间",
-                    description="安装与加载分离，按需接入内存智能优化与规则分流代理，隔离运行不拖慢主界面。",
+                    tag="独立进程 · 扩展工作台",
+                    title="按需加载的插件工作空间",
+                    description="安装与加载分离，独立进程运行扩展工具，不拖慢主界面响应。",
                     cta_text="探索插件广场",
                     target_page="plugin_market",
                     image_path=resource_path("banners/banner_plugins.png"),
@@ -294,6 +306,50 @@ class PromoBannerCard(QWidget):
             self.dots_layout.addWidget(dot)
             self._dots.append(dot)
 
+    def _sync_chrome_theme(self) -> None:
+        if not self._slides:
+            return
+        slide = self._slides[self._index]
+        light_editorial = (not isDarkTheme()) and (not slide.is_custom)
+        icon_theme = Theme.LIGHT if light_editorial else Theme.DARK
+        self.edit_button.setIcon(FIF.PHOTO.icon(icon_theme))
+        self.prev_btn.setIcon(FIF.CARE_LEFT_SOLID.icon(icon_theme))
+        self.next_btn.setIcon(FIF.CARE_RIGHT_SOLID.icon(icon_theme))
+        if light_editorial:
+            self.edit_button.setStyleSheet(
+                "TransparentToolButton {"
+                "background-color: rgba(255, 255, 255, 165);"
+                "border: 1px solid rgba(24, 54, 108, 32);"
+                "border-radius: 16px;"
+                "}"
+                "TransparentToolButton:hover {"
+                "background-color: rgba(255, 255, 255, 225);"
+                "}"
+            )
+            self.pager_host.setStyleSheet(
+                "background-color: rgba(255, 255, 255, 165);"
+                "border: 1px solid rgba(24, 54, 108, 28);"
+                "border-radius: 13px;"
+            )
+        else:
+            self.edit_button.setStyleSheet(
+                "TransparentToolButton {"
+                "background-color: rgba(15, 23, 42, 130);"
+                "border: 1px solid rgba(255, 255, 255, 45);"
+                "border-radius: 16px;"
+                "}"
+                "TransparentToolButton:hover {"
+                "background-color: rgba(15, 23, 42, 185);"
+                "}"
+            )
+            self.pager_host.setStyleSheet(
+                "background-color: rgba(8, 13, 26, 115);"
+                "border: 1px solid rgba(255, 255, 255, 32);"
+                "border-radius: 13px;"
+            )
+        for dot in getattr(self, "_dots", []):
+            dot.set_light_surface(light_editorial)
+
     def _sync_slide_controls(self) -> None:
         if not self._slides:
             return
@@ -303,6 +359,7 @@ class PromoBannerCard(QWidget):
             dot.set_active(idx == self._index)
         multi = len(self._slides) > 1
         self.pager_host.setVisible(multi)
+        self._sync_chrome_theme()
         self.update()
 
     def set_slide(self, index: int) -> None:
@@ -414,9 +471,31 @@ class PromoBannerCard(QWidget):
         clip.addRoundedRect(QRectF(0, 0, w, h), self.RADIUS, self.RADIUS)
         painter.setClipPath(clip)
 
-        # 1) 底图或降级渐变
+        dark = isDarkTheme()
+        light_editorial = (not dark) and (not slide.is_custom)
+
+        # 1) 底图或降级渐变（浅色默认海报改为通透日间底面，避免在浅色画布上形成突兀黑块）
         pixmap = self._pixmaps.get(slide.slide_id)
-        if pixmap is not None and not pixmap.isNull():
+        if light_editorial:
+            day_grad = QLinearGradient(0, 0, w, h)
+            day_grad.setColorAt(0.0, QColor(246, 250, 255, 224))
+            day_grad.setColorAt(0.62, QColor(232, 241, 255, 206))
+            day_grad.setColorAt(1.0, QColor(218, 234, 254, 198))
+            painter.fillRect(0, 0, w, h, day_grad)
+            if pixmap is not None and not pixmap.isNull():
+                painter.save()
+                painter.setOpacity(0.16)
+                scaled = pixmap.scaled(
+                    w,
+                    h,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                sx = max(0, (scaled.width() - w) // 2)
+                sy = max(0, (scaled.height() - h) // 2)
+                painter.drawPixmap(0, 0, scaled, sx, sy, w, h)
+                painter.restore()
+        elif pixmap is not None and not pixmap.isNull():
             scaled = pixmap.scaled(
                 w,
                 h,
@@ -432,43 +511,37 @@ class PromoBannerCard(QWidget):
             grad.setColorAt(1.0, QColor(slide.fallback_colors[1]))
             painter.fillRect(0, 0, w, h, grad)
 
-        # 2) 柔和阅读遮罩，确保左侧白字高对比度
-        scrim = QLinearGradient(0, 0, w, 0)
-        if slide.is_custom:
-            scrim.setColorAt(0.0, QColor(8, 13, 26, 175))
-            scrim.setColorAt(0.50, QColor(8, 13, 26, 95))
-            scrim.setColorAt(1.0, QColor(8, 13, 26, 20))
-        else:
-            scrim.setColorAt(0.0, QColor(7, 12, 24, 215))
-            scrim.setColorAt(0.54, QColor(7, 12, 24, 150))
-            scrim.setColorAt(1.0, QColor(7, 12, 24, 32))
-        painter.fillRect(0, 0, w, h, scrim)
+        # 2) 柔和阅读遮罩
+        if not light_editorial:
+            scrim = QLinearGradient(0, 0, w, 0)
+            if slide.is_custom:
+                scrim.setColorAt(0.0, QColor(8, 13, 26, 175))
+                scrim.setColorAt(0.50, QColor(8, 13, 26, 95))
+                scrim.setColorAt(1.0, QColor(8, 13, 26, 20))
+            else:
+                scrim.setColorAt(0.0, QColor(10, 16, 30, 224))
+                scrim.setColorAt(0.56, QColor(10, 16, 30, 164))
+                scrim.setColorAt(1.0, QColor(10, 16, 30, 56))
+            painter.fillRect(0, 0, w, h, scrim)
 
-        # 3) 矢量文字层（Tag 胶囊 + 主标题 + 副标题）
+        # 3) 矢量文字层（安静分类文字 + 主标题 + 副标题，去除标题上方发光药丸）
         left_x = 24
-        text_width = max(240, min(int(w * 0.58), 420))
+        text_width = max(240, min(int(w * 0.60), 430))
 
-        # Tag 胶囊
         tag_font = QFont(painter.font())
-        tag_font.setPixelSize(11)
-        tag_font.setWeight(QFont.Weight.DemiBold)
+        tag_font.setPixelSize(12)
+        tag_font.setWeight(QFont.Weight.Medium)
         painter.setFont(tag_font)
-        metrics = painter.fontMetrics()
-        tag_w = metrics.horizontalAdvance(slide.tag) + 22
-        tag_rect = QRectF(left_x, 22, tag_w, 24)
-        painter.setBrush(QColor(255, 255, 255, 34))
-        painter.setPen(QPen(QColor(255, 255, 255, 65), 1.0))
-        painter.drawRoundedRect(tag_rect, 12, 12)
-        painter.setPen(QColor("#e2ecff"))
-        painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, slide.tag)
+        painter.setPen(QColor("#2563eb") if light_editorial else QColor(147, 197, 253, 220))
+        painter.drawText(QRectF(left_x, 24, text_width, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, slide.tag)
 
         # 主标题
         title_font = QFont(painter.font())
         title_font.setPixelSize(20)
-        title_font.setWeight(QFont.Weight.Bold)
+        title_font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(title_font)
-        painter.setPen(QColor("#ffffff"))
-        title_rect = QRectF(left_x, 58, text_width, 54)
+        painter.setPen(QColor("#0f172a") if light_editorial else QColor("#f8fafc"))
+        title_rect = QRectF(left_x, 52, text_width, 54)
         painter.drawText(
             title_rect,
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
@@ -481,30 +554,23 @@ class PromoBannerCard(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
             slide.title,
         )
-        desc_y = max(92, title_bound.bottom() + 8)
+        desc_y = max(86, title_bound.bottom() + 8)
         desc_font = QFont(painter.font())
         desc_font.setPixelSize(12)
         desc_font.setWeight(QFont.Weight.Normal)
         painter.setFont(desc_font)
-        painter.setPen(QColor(226, 232, 240, 220))
-        desc_rect = QRectF(left_x, desc_y, text_width, max(36, self.height() - desc_y - 62))
+        painter.setPen(QColor("#475569") if light_editorial else QColor(203, 213, 225, 225))
+        desc_rect = QRectF(left_x, desc_y, text_width, max(36, self.height() - desc_y - 60))
         painter.drawText(
             desc_rect,
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
             slide.description,
         )
 
-        # 4) 卡片细边框（液态玻璃对角高光）
+        # 4) 卡片细边框
         painter.setClipping(False)
-        rim = QLinearGradient(0, 0, w, h)
-        if isDarkTheme():
-            rim.setColorAt(0.0, QColor(255, 255, 255, 92))
-            rim.setColorAt(0.5, QColor(130, 180, 255, 42))
-            rim.setColorAt(1.0, QColor(255, 255, 255, 46))
-        else:
-            rim.setColorAt(0.0, QColor(255, 255, 255, 220))
-            rim.setColorAt(1.0, QColor(15, 23, 42, 40))
-        painter.setPen(QPen(rim, 1.1))
+        rim_color = QColor(255, 255, 255, 34) if dark else QColor(24, 54, 108, 28)
+        painter.setPen(QPen(rim_color, 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(
             QRectF(0.5, 0.5, w - 1.0, h - 1.0), self.RADIUS, self.RADIUS
@@ -517,10 +583,10 @@ class UserProfileCard(SurfaceCard):
     CARD_HEIGHT = 224
 
     def __init__(self, ctx, parent: QWidget | None = None):
-        super().__init__(parent, radius=14)
+        super().__init__(parent, radius=16)
         self.ctx = ctx
         self.setFixedHeight(self.CARD_HEIGHT)
-        self.setMinimumWidth(290)
+        self.setMinimumWidth(260)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._build()
 
@@ -615,20 +681,17 @@ class UserProfileCard(SurfaceCard):
         self.sync_avatar()
 
         if online:
+            self.role_pill.setVisible(self.ctx.is_admin)
             if self.ctx.is_admin:
                 self.role_pill.setText("管理员")
                 self.role_pill.set_tone("accent")
-            else:
-                self.role_pill.setText("已认证")
-                self.role_pill.set_tone("success")
-            dot_color = "#3fb950" if dark else "#1a7f37"
-            self.status_label.setText(f"● @{username} · ECS 已连接")
+            dot_color = "#4cc38a" if dark else "#16a34a"
+            self.status_label.setText(f"● @{username} · 已连接服务器")
             self.status_label.setStyleSheet(f"color: {dot_color};")
         else:
-            self.role_pill.setText("离线体验")
-            self.role_pill.set_tone("warning")
+            self.role_pill.setVisible(False)
             dot_color = "#d29922" if dark else "#9a6700"
-            self.status_label.setText("● 未登录 · 仅预览本地功能")
+            self.status_label.setText("● 未登录 · 离线预览模式")
             self.status_label.setStyleSheet(f"color: {dot_color};")
 
         scheme, host, port = split_server_url(self.ctx.config.server_url)
@@ -638,13 +701,13 @@ class UserProfileCard(SurfaceCard):
         nav_count = len(self.ctx.workspace.page_ids())
         rdp_count = len(self.ctx.rdp.list_hosts())
         if online:
-            dev_text = f"{online_devices} 台在线" if online_devices is not None else "心跳同步中"
+            dev_text = f"{online_devices} 台在线" if online_devices is not None else "同步中"
             self.right_title.setText("同号在线 · 侧栏")
             self.right_value.setText(f"{dev_text} · {nav_count} 项")
         else:
             plugin_count = len(self.ctx.plugins.installed_ids())
             self.right_title.setText("本机主机 · 插件")
-            self.right_value.setText(f"{rdp_count} 台 RDP · {plugin_count} 个")
+            self.right_value.setText(f"{rdp_count} 台 RDP · {plugin_count} 个插件")
 
         clear_layout(self.actions_layout)
         if not online:
@@ -652,7 +715,6 @@ class UserProfileCard(SurfaceCard):
                 make_button(
                     "登录 / 注册",
                     primary=True,
-                    icon=FIF.FINGERPRINT,
                     on_click=self.ctx.open_account_panel,
                 )
             )
@@ -719,7 +781,7 @@ class DriveUsageCard(SurfaceCard):
     open_web_drive_requested = pyqtSignal()
 
     def __init__(self, ctx, parent: QWidget | None = None):
-        super().__init__(parent, radius=14)
+        super().__init__(parent, radius=16)
         self.ctx = ctx
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self._build()
@@ -729,68 +791,82 @@ class DriveUsageCard(SurfaceCard):
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(14)
 
-        # 1) 顶部栏
-        header = QHBoxLayout()
-        header.setSpacing(10)
-        header.addWidget(accent_icon_badge(FIF.CLOUD, "#4f8cff", 36, 18))
+        # 1) 顶部栏（严格垂直居中，避免状态胶囊与右侧操作按钮错位）
+        self.header_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.header_layout.setSpacing(10)
+        header = self.header_layout
+        header.addWidget(
+            accent_icon_badge(FIF.CLOUD, "#4f8cff", 36, 18),
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
 
         title_col = QVBoxLayout()
-        title_col.setSpacing(1)
+        title_col.setSpacing(2)
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        title_row.addWidget(StrongBodyLabel("网盘使用情况"))
+        title_row.addWidget(StrongBodyLabel("网盘使用情况"), 0, Qt.AlignmentFlag.AlignVCenter)
         self.mode_pill = status_pill("演示配额预览", FIF.INFO)
-        title_row.addWidget(self.mode_pill)
+        self.mode_pill.setFixedHeight(26)
+        title_row.addWidget(self.mode_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        title_row.addStretch(1)
         title_col.addLayout(title_row)
         self.subtitle_label = CaptionLabel("OSS 长期缓存与个人网盘共用用户存储配额")
         title_col.addWidget(self.subtitle_label)
-        header.addLayout(title_col)
-        header.addStretch(1)
-
-        header.addWidget(
+        header.addLayout(title_col, 1)
+        self.header_actions = QHBoxLayout()
+        self.header_actions.setSpacing(8)
+        self.header_actions.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.header_actions.addWidget(
             make_button(
                 "上传至网盘",
                 primary=True,
                 icon=FIF.UP,
                 on_click=self.upload_requested.emit,
-            )
+            ),
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
         )
-        header.addWidget(
+        self.header_actions.addWidget(
             make_button(
                 "发布共享",
                 icon=FIF.SHARE,
                 on_click=self.create_share_requested.emit,
-            )
+            ),
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
         )
-        header.addWidget(
+        self.header_actions.addWidget(
             make_button(
                 "管理网盘",
                 transparent=True,
                 icon=FIF.FOLDER,
                 on_click=self.open_drive_requested.emit,
-            )
+            ),
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
         )
-        header.addWidget(
-            make_button(
-                "网页网盘",
-                transparent=True,
-                icon=FIF.LINK,
+        self.header_actions.addWidget(
+            icon_button(
+                FIF.LINK,
+                tooltip="打开网页网盘",
                 on_click=self.open_web_drive_requested.emit,
-            )
+            ),
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
         )
+        header.addLayout(self.header_actions)
         layout.addLayout(header)
 
-        # 2) 主体三段布局
-        body = QHBoxLayout()
-        body.setSpacing(20)
+        # 2) 主体两段布局（去除重复显示 0% 的圆环，聚焦单一分段存储条与三项等宽指标）
+        self.body_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.body_layout.setSpacing(20)
+        body = self.body_layout
 
         self.ring = ProgressRing(self)
-        self.ring.setFixedSize(86, 86)
-        self.ring.setStrokeWidth(8)
-        self.ring.setRange(0, 100)
-        self.ring.setValue(0)
-        self.ring.setTextVisible(True)
-        body.addWidget(self.ring)
+        self.ring.hide()
+        info_row = QHBoxLayout()
+        info_row.setSpacing(16)
 
         mid_col = QVBoxLayout()
         mid_col.setSpacing(8)
@@ -817,7 +893,8 @@ class DriveUsageCard(SurfaceCard):
         legend_row.addWidget(self.types_label)
         mid_col.addLayout(legend_row)
 
-        body.addLayout(mid_col, 1)
+        info_row.addLayout(mid_col, 1)
+        body.addLayout(info_row, 1)
 
         metrics_row = QHBoxLayout()
         metrics_row.setSpacing(10)
@@ -830,6 +907,29 @@ class DriveUsageCard(SurfaceCard):
         body.addLayout(metrics_row)
 
         layout.addLayout(body)
+        self._sync_responsive_layout(self.width())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._sync_responsive_layout(event.size().width())
+
+    def _sync_responsive_layout(self, width: int) -> None:
+        # 实际可用宽度会被内容最小尺寸放大，阈值需为完整宽屏布局预留空间。
+        horizontal = width >= 1000
+        direction = (
+            QBoxLayout.Direction.LeftToRight
+            if horizontal
+            else QBoxLayout.Direction.TopToBottom
+        )
+        if self.header_layout.direction() != direction:
+            self.header_layout.setDirection(direction)
+            self.header_layout.setStretch(1, 1 if horizontal else 0)
+            self.header_layout.invalidate()
+        if self.body_layout.direction() != direction:
+            self.body_layout.setDirection(direction)
+            self.body_layout.setStretch(0, 1 if horizontal else 0)
+            self.body_layout.invalidate()
+        self.updateGeometry()
 
     def update_data(
         self,
@@ -870,7 +970,7 @@ class DriveUsageCard(SurfaceCard):
         self.ring.setValue(pct)
 
         self.usage_main_label.setText(
-            f"已用 {human_size(safe_used)} / 配额 {human_size(quota)}"
+            f"已用 {human_size(safe_used)} / 配额 {human_size(quota)}（{pct}%）"
         )
         self.remain_label.setText(f"剩余可用 {human_size(remaining)}")
         self.storage_bar.set_ratios(safe_drive / safe_quota, cache_used / safe_quota)
@@ -879,16 +979,16 @@ class DriveUsageCard(SurfaceCard):
         self.drive_legend.setText(f"● 网盘直存 {human_size(safe_drive)}")
         self.drive_legend.setStyleSheet(f"color: {'#60a5fa' if dark else '#2563eb'};")
         self.cache_legend.setText(f"● 共享缓存 {human_size(cache_used)}")
-        self.cache_legend.setStyleSheet(f"color: {'#3fb950' if dark else '#1a7f37'};")
+        self.cache_legend.setStyleSheet(f"color: {'#4cc38a' if dark else '#16a34a'};")
 
         if online and drive_items:
             self.types_label.setText(_summarize_file_types(drive_items))
         elif online:
-            self.types_label.setText("网盘暂无文件，点击右上角即可上传")
+            self.types_label.setText("网盘暂无文件")
         else:
-            self.types_label.setText("本地共享数据预览中")
+            self.types_label.setText("本地共享数据预览")
 
-        self.files_metric.set_value(str(len(drive_items)) if online else "--")
+        self.files_metric.set_value(str(len(drive_items)) if online else "0")
         self.shares_metric.set_value(str(max(0, int(active_shares))))
         self.downloads_metric.set_value(str(max(0, int(total_downloads))))
 
@@ -945,7 +1045,8 @@ class FeatureTileCard(SurfaceCard):
         top.setSpacing(8)
         top.addWidget(accent_icon_badge(icon, accent_color, 36, 18))
         top.addStretch(1)
-        self.state_pill = status_pill("已显示", tone="success")
+        self.state_pill = CaptionLabel("已隐藏")
+        self.state_pill.hide()
         top.addWidget(self.state_pill)
         layout.addLayout(top)
 
@@ -972,12 +1073,7 @@ class FeatureTileCard(SurfaceCard):
 
     def update_state(self, *, stat_text: str, hidden: bool) -> None:
         self.stat_label.setText(stat_text)
-        if hidden:
-            self.state_pill.setText("已隐藏")
-            self.state_pill.set_tone("")
-        else:
-            self.state_pill.setText("已显示")
-            self.state_pill.set_tone("success")
+        self.state_pill.setVisible(bool(hidden))
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if event.button() == Qt.MouseButton.LeftButton:

@@ -42,6 +42,7 @@ class BasePage(QWidget):
         self.content_layout.setSpacing(16)
         self.scroll.setWidget(self.content)
         self.scroll.enableTransparentBackground()
+        self.scroll.viewport().installEventFilter(self)
         outer.addWidget(self.scroll)
 
         self._build_header()
@@ -57,14 +58,14 @@ class BasePage(QWidget):
         title_box.setSpacing(2)
         self.title_label = TitleLabel(self.title)
         self.subtitle_label = BodyLabel(self.subtitle)
-        self.subtitle_label.setWordWrap(False)
+        self.subtitle_label.setWordWrap(True)
         title_box.addWidget(self.title_label)
         title_box.addWidget(self.subtitle_label)
-        header.addLayout(title_box)
-        header.addStretch(1)
+        header.addLayout(title_box, 1)
 
         self.header_actions = QHBoxLayout()
         self.header_actions.setSpacing(8)
+        self.header_actions.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.connection_pill = status_pill("离线体验", FIF.INFO)
         self.connection_pill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.connection_pill.setToolTip("点击管理账户或服务器连接")
@@ -80,6 +81,26 @@ class BasePage(QWidget):
         self.content_layout.addLayout(header)
 
         self._sync_header()
+
+    def _sync_viewport_width(self) -> None:
+        viewport_w = self.scroll.viewport().width()
+        if viewport_w > 0:
+            side = 20 if viewport_w < 980 else 32
+            self.content_layout.setContentsMargins(side, 20, side, 28)
+            self.content.setMaximumWidth(viewport_w)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
+        if watched is self.scroll.viewport() and event.type() == event.Type.Resize:
+            self._sync_viewport_width()
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._sync_viewport_width()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._sync_viewport_width()
 
     def add_header_action(self, widget: QWidget) -> None:
         self.header_actions.insertWidget(0, widget)

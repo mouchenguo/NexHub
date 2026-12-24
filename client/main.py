@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import threading
 from pathlib import Path
 
 CLIENT_ROOT = Path(__file__).resolve().parent
@@ -105,6 +106,19 @@ def _run_npc_admin_helper() -> int | None:
     return run_request(args.request)
 
 
+def _run_easytier_admin_helper() -> int | None:
+    """UAC 提权后以隐藏模式执行 EasyTier 部署/配置同步/卸载。"""
+    if "--et-admin" not in sys.argv:
+        return None
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--et-admin", action="store_true")
+    parser.add_argument("--request", required=True)
+    args, _ = parser.parse_known_args()
+    from nexhub.easytier_admin import run_request
+
+    return run_request(args.request)
+
+
 def _setup_logging() -> None:
     log_file = logs_dir() / "client.log"
     logging.basicConfig(
@@ -117,12 +131,36 @@ def _setup_logging() -> None:
     )
     logging.getLogger(__name__).info("NexHub client %s starting", VERSION)
 
+    def _excepthook(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        logging.getLogger("nexhub.crash").error(
+            "未捕获异常（已拦截防止 Qt 中止）",
+            exc_info=(exc_type, exc_value, exc_tb),
+        )
+
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        if issubclass(args.exc_type, SystemExit):
+            return
+        logging.getLogger("nexhub.crash").error(
+            "后台线程未捕获异常：%s",
+            getattr(args.thread, "name", "unknown"),
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+
+    sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook
+
 
 def main(argv: list[str] | None = None) -> int:
     plugin_exit = _run_plugin_host_helper()
     if plugin_exit is not None:
         return plugin_exit
     helper_exit = _run_npc_admin_helper()
+    if helper_exit is not None:
+        return helper_exit
+    helper_exit = _run_easytier_admin_helper()
     if helper_exit is not None:
         return helper_exit
 
