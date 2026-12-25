@@ -45,19 +45,19 @@ class UpdateDialog(GlassDialog):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(9)
         layout.addWidget(TitleLabel(f"发现新版本 v{self.info.latest_version}"))
-        layout.addWidget(
-            CaptionLabel(
-                f"当前版本 v{self.info.current_version}。"
-                "自动安装会关闭 NexHub、运行安装包覆盖 Program Files 中的程序并重新启动；"
-                "账号、配置和插件数据保留在用户数据目录，不会丢失。"
-            )
+        intro = CaptionLabel(
+            f"当前版本 v{self.info.current_version}。"
+            "自动安装会关闭 NexHub、运行安装包覆盖 Program Files 中的程序并重新启动；"
+            "账号、配置和插件数据保留在用户数据目录，不会丢失。"
         )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
         if self.info.installer:
-            layout.addWidget(
-                CaptionLabel(
-                    "更新包为 Inno Setup 安装包；安装到 Program Files 时 Windows 可能弹出权限确认。"
-                )
+            installer_hint = CaptionLabel(
+                "更新包为 Inno Setup 安装包；安装到 Program Files 时 Windows 可能弹出权限确认。"
             )
+            installer_hint.setWordWrap(True)
+            layout.addWidget(installer_hint)
         notes = "\n".join(f"• {item}" for item in self.info.notes[:6])
         if notes:
             body = CaptionLabel(notes)

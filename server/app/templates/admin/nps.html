@@ -119,14 +119,28 @@
 </section>
 
 <section class="card" style="margin-bottom:16px;">
-    <div class="card-head">
+    <div class="card-head" style="flex-wrap:wrap;gap:10px;">
         <div>
             <h2>TCP 隧道总览</h2>
-            <p>全部客户端下的 TCP 转发规则（共 {{ nps_tunnels | length }} 条）</p>
+            <p id="nps-tunnel-count">全部客户端下的 TCP 转发规则（共 {{ nps_tunnels | length }} 条）</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="nps-tunnel-search" placeholder="搜索备注 / 主机 / 端口 / 目标" style="width:220px;">
+            <select id="nps-tunnel-filter">
+                <option value="all">全部来源</option>
+                <option value="nexhub">仅 NexHub 主机</option>
+                <option value="external">仅外部原生</option>
+                <option value="nexhub_conf">仅 npc.conf 托管</option>
+                <option value="nps">仅 NPS 任务</option>
+                <option value="enabled">仅已启用</option>
+                <option value="disabled">仅已停用</option>
+                <option value="online">仅主机在线</option>
+                <option value="offline">仅主机离线</option>
+            </select>
         </div>
     </div>
     <div class="table-wrap">
-        <table>
+        <table id="nps-tunnels-table">
             <thead>
                 <tr>
                     <th>ID</th>
@@ -141,7 +155,7 @@
             </thead>
             <tbody>
             {% for t in nps_tunnels %}
-            <tr>
+            <tr data-client-source="{{ t.client_source }}" data-source="{{ t.source }}" data-enabled="{{ 'enabled' if t.enabled else 'disabled' }}" data-online="{{ 'online' if t.client_online else 'offline' }}" data-search="{{ t.id }} {{ t.client_id }} {{ t.client_remark }} {{ t.remark }} {{ t.public_port }} {{ t.target }}">
                 <td>#{{ t.id }}</td>
                 <td>
                     <strong>#{{ t.client_id }} · {{ t.client_remark }}</strong>
@@ -159,6 +173,7 @@
                         <button class="btn btn-ghost btn-sm" type="submit">{{ '停用' if t.enabled else '启用' }}</button>
                     </form>
                     <form method="post" action="/admin/nps/tasks/{{ t.id }}/delete" style="display:inline;" data-confirm="确定删除隧道 #{{ t.id }}（端口 {{ t.public_port }}）？">
+                        <input type="hidden" name="source" value="{{ t.source }}">
                         <button class="btn btn-danger btn-sm" type="submit">删除</button>
                     </form>
                 </td>
@@ -251,6 +266,37 @@
     }
     if (q) q.addEventListener('input', apply);
     if (f) f.addEventListener('change', apply);
+
+    const tq = document.getElementById('nps-tunnel-search');
+    const tf = document.getElementById('nps-tunnel-filter');
+    const tCount = document.getElementById('nps-tunnel-count');
+    const tRows = Array.from(document.querySelectorAll('#nps-tunnels-table tbody tr[data-source]'));
+    function applyTunnels(){
+        const kw = (tq ? tq.value : '').trim().toLowerCase();
+        const mode = tf ? tf.value : 'all';
+        let shown = 0;
+        tRows.forEach(tr => {
+            const hay = (tr.dataset.search || '').toLowerCase();
+            let ok = !kw || hay.includes(kw);
+            if (ok && mode === 'nexhub') ok = tr.dataset.clientSource === 'nexhub';
+            if (ok && mode === 'external') ok = tr.dataset.clientSource === 'external';
+            if (ok && mode === 'nexhub_conf') ok = tr.dataset.source === 'nexhub_conf';
+            if (ok && mode === 'nps') ok = tr.dataset.source === 'nps';
+            if (ok && mode === 'enabled') ok = tr.dataset.enabled === 'enabled';
+            if (ok && mode === 'disabled') ok = tr.dataset.enabled === 'disabled';
+            if (ok && mode === 'online') ok = tr.dataset.online === 'online';
+            if (ok && mode === 'offline') ok = tr.dataset.online === 'offline';
+            tr.style.display = ok ? '' : 'none';
+            if (ok) shown += 1;
+        });
+        if (tCount && tRows.length > 0) {
+            tCount.textContent = shown === tRows.length
+                ? `全部客户端下的 TCP 转发规则（共 ${tRows.length} 条）`
+                : `全部客户端下的 TCP 转发规则（匹配 ${shown} / ${tRows.length} 条）`;
+        }
+    }
+    if (tq) tq.addEventListener('input', applyTunnels);
+    if (tf) tf.addEventListener('change', applyTunnels);
 })();
 </script>
 {% endblock %}

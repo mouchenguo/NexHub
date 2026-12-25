@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "NexHub"
-VERSION = "0.3.3-beta"
+VERSION = "0.3.5"
 CLIENT_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = CLIENT_ROOT.parent
 

@@ -10,12 +10,15 @@ $Dist = Join-Path $Client "dist"
 $AppDir = Join-Path $Dist "NexHub"
 $InstallerDir = Join-Path $Dist "installer"
 
-if (-not $Version) {
-    $VersionLine = Select-String -Path (Join-Path $Client "nexhub\paths.py") -Pattern 'VERSION = "([^"]+)"'
-    $Version = $VersionLine.Matches.Groups[1].Value
+$VersionLine = Select-String -Path (Join-Path $Client "nexhub\paths.py") -Pattern 'VERSION = "([^"]+)"'
+$SourceVersion = $VersionLine.Matches.Groups[1].Value
+if (-not $SourceVersion) {
+    throw "Cannot read NexHub version from client\nexhub\paths.py."
 }
 if (-not $Version) {
-    throw "Cannot read NexHub version."
+    $Version = $SourceVersion
+} elseif ($Version -ne $SourceVersion) {
+    throw "Requested -Version ($Version) does not match client\nexhub\paths.py VERSION ($SourceVersion)."
 }
 
 $Python = (Get-Command python.exe).Source

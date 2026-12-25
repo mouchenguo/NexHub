@@ -1529,12 +1529,12 @@ class DashboardPage(BasePage):
         self.nps_search.setPlaceholderText("搜索备注 / ID / 主机名")
         self.nps_search.setMinimumWidth(180)
         self.nps_search.setMaximumWidth(280)
-        self.nps_search.textChanged.connect(self._render_nps_lists)
+        self.nps_search.textChanged.connect(self._render_nps_clients)
         filter_row.addWidget(self.nps_search)
         self.nps_filter = ComboBox()
         self.nps_filter.addItems(["全部来源", "仅 NexHub 主机", "仅外部原生", "仅在线", "仅离线"])
         self.nps_filter.setFixedWidth(148)
-        self.nps_filter.currentIndexChanged.connect(self._render_nps_lists)
+        self.nps_filter.currentIndexChanged.connect(self._render_nps_clients)
         filter_row.addWidget(self.nps_filter)
         filter_row.addStretch(1)
         self.nps_api_hint = CaptionLabel("")
@@ -1551,9 +1551,40 @@ class DashboardPage(BasePage):
         tunnels_card, tunnels_layout = make_card(18, 12)
         t_head, _t_actions = section_header(
             "TCP 隧道总览",
-            "查看全部 NPS 客户端下的 TCP 转发规则，支持启停与删除",
+            "查看全部 NPS 客户端下的 TCP 转发规则，支持搜索、筛选、启停与删除",
         )
         tunnels_layout.addWidget(t_head)
+
+        t_filter_row = QHBoxLayout()
+        t_filter_row.setSpacing(8)
+        self.nps_tunnel_search = SearchLineEdit()
+        self.nps_tunnel_search.setPlaceholderText("搜索备注 / 主机 / 端口 / 目标")
+        self.nps_tunnel_search.setMinimumWidth(180)
+        self.nps_tunnel_search.setMaximumWidth(280)
+        self.nps_tunnel_search.textChanged.connect(self._render_nps_tunnels)
+        t_filter_row.addWidget(self.nps_tunnel_search)
+        self.nps_tunnel_filter = ComboBox()
+        self.nps_tunnel_filter.addItems(
+            [
+                "全部来源",
+                "仅 NexHub 主机",
+                "仅外部原生",
+                "仅 npc.conf 托管",
+                "仅 NPS 任务",
+                "仅已启用",
+                "仅已停用",
+                "仅主机在线",
+                "仅主机离线",
+            ]
+        )
+        self.nps_tunnel_filter.setFixedWidth(156)
+        self.nps_tunnel_filter.currentIndexChanged.connect(self._render_nps_tunnels)
+        t_filter_row.addWidget(self.nps_tunnel_filter)
+        t_filter_row.addStretch(1)
+        self.nps_tunnel_hint = CaptionLabel("")
+        t_filter_row.addWidget(self.nps_tunnel_hint)
+        tunnels_layout.addLayout(t_filter_row)
+
         self.nps_tunnels_host = QWidget()
         self.nps_tunnels_layout = QVBoxLayout(self.nps_tunnels_host)
         self.nps_tunnels_layout.setContentsMargins(0, 0, 0, 0)
@@ -1588,11 +1619,13 @@ class DashboardPage(BasePage):
         self._render_nps_lists()
 
     def _render_nps_lists(self) -> None:
+        self._render_nps_clients()
+        self._render_nps_tunnels()
+
+    def _render_nps_clients(self) -> None:
         clear_layout(self.nps_clients_layout)
-        clear_layout(self.nps_tunnels_layout)
         snap = self._nps_snapshot or {}
         clients = list(snap.get("clients") or [])
-        tunnels = list(snap.get("tunnels") or [])
         kw = self.nps_search.text().strip().lower()
         mode = self.nps_filter.currentIndex()
 
@@ -1688,9 +1721,68 @@ class DashboardPage(BasePage):
             )
             self.nps_clients_layout.addWidget(row_card)
 
-        if not tunnels:
-            self.nps_tunnels_layout.addWidget(CaptionLabel("暂无 TCP 隧道规则"))
+    def _render_nps_tunnels(self) -> None:
+        clear_layout(self.nps_tunnels_layout)
+        snap = self._nps_snapshot or {}
+        tunnels = list(snap.get("tunnels") or [])
+        client_sources = {
+            int(c.get("client_id") or 0): str(c.get("source") or "external")
+            for c in (snap.get("clients") or [])
+            if int(c.get("client_id") or 0) > 0
+        }
+        kw = self.nps_tunnel_search.text().strip().lower()
+        mode = self.nps_tunnel_filter.currentIndex()
+
+        filtered = []
         for t in tunnels:
+            cid = int(t.get("client_id") or 0)
+            src = str(t.get("source") or "nps")
+            c_remark = str(t.get("client_remark") or "")
+            c_src = str(t.get("client_source") or "").strip()
+            if not c_src:
+                c_src = client_sources.get(
+                    cid,
+                    "nexhub" if (src == "nexhub_conf" or c_remark.startswith("NexHub/")) else "external",
+                )
+            hay = (
+                f"{t.get('id')} {cid} {c_remark} {t.get('remark')} "
+                f"{t.get('public_port')} {t.get('target')}"
+            ).lower()
+            if kw and kw not in hay:
+                continue
+            if mode == 1 and c_src != "nexhub":
+                continue
+            if mode == 2 and c_src != "external":
+                continue
+            if mode == 3 and src != "nexhub_conf":
+                continue
+            if mode == 4 and src != "nps":
+                continue
+            if mode == 5 and not bool(t.get("enabled", True)):
+                continue
+            if mode == 6 and bool(t.get("enabled", True)):
+                continue
+            if mode == 7 and not bool(t.get("client_online")):
+                continue
+            if mode == 8 and bool(t.get("client_online")):
+                continue
+            filtered.append(t)
+
+        if hasattr(self, "nps_tunnel_hint"):
+            if len(filtered) == len(tunnels):
+                self.nps_tunnel_hint.setText(f"共 {len(tunnels)} 条隧道")
+            else:
+                self.nps_tunnel_hint.setText(f"匹配 {len(filtered)} / {len(tunnels)} 条")
+
+        if not filtered:
+            self.nps_tunnels_layout.addWidget(
+                EmptyState(
+                    "暂无匹配的 TCP 隧道规则" if tunnels else "暂无 TCP 隧道规则",
+                    "可调整搜索关键词或筛选条件。" if tunnels else "创建穿透规则后会在此显示。",
+                    FIF.LINK,
+                )
+            )
+        for t in filtered:
             tid = int(t.get("id") or 0)
             src = str(t.get("source") or "nps")
             enabled = bool(t.get("enabled", True))

@@ -581,6 +581,8 @@ def build_admin_nps_snapshot() -> dict:
         t_in = int(_gv(flow, "InletFlow", "inlet_flow", default=0) or 0)
         t_out = int(_gv(flow, "ExportFlow", "export_flow", default=0) or 0)
         cinfo = client_map.get(cid)
+        c_remark = cinfo["remark"] if cinfo else str(_gv(client_obj, "Remark", "remark", default="") or f"#{cid}")
+        c_source = cinfo["source"] if cinfo else ("nexhub" if c_remark.startswith("NexHub/") else "external")
         tunnels.append(
             {
                 "id": task_id,
@@ -588,7 +590,8 @@ def build_admin_nps_snapshot() -> dict:
                 "task_id": task_id,
                 "db_id": None,
                 "client_id": cid,
-                "client_remark": cinfo["remark"] if cinfo else str(_gv(client_obj, "Remark", "remark", default="") or f"#{cid}"),
+                "client_remark": c_remark,
+                "client_source": c_source,
                 "client_online": bool(cinfo["online"]) if cinfo else bool(_gv(client_obj, "IsConnect", default=False)),
                 "remark": str(_gv(item, "Remark", "remark", default="") or ""),
                 "public_port": int(_gv(item, "Port", "port", default=0) or 0),
@@ -613,6 +616,7 @@ def build_admin_nps_snapshot() -> dict:
                 "db_id": int(row["id"]),
                 "client_id": cid,
                 "client_remark": cinfo["remark"] if cinfo else f"#{cid}",
+                "client_source": cinfo["source"] if cinfo else "nexhub",
                 "client_online": bool(cinfo["online"]) if cinfo else False,
                 "remark": f"{row.get('name') or ''} (@{row.get('owner_username') or ''})".strip(),
                 "public_port": int(row.get("public_port") or 0),
@@ -774,10 +778,47 @@ def admin_nps_delete_client(
     return {"ok": True}
 
 
+def _filter_nps_tunnels(tunnels: list[dict], q: str = "", mode: str = "") -> list[dict]:
+    kw = q.strip().lower()
+    flt = mode.strip().lower()
+    out: list[dict] = []
+    for t in tunnels:
+        if kw:
+            hay = (
+                f"{t.get('id')} {t.get('client_id')} {t.get('client_remark')} "
+                f"{t.get('remark')} {t.get('public_port')} {t.get('target')}"
+            ).lower()
+            if kw not in hay:
+                continue
+        if flt == "nexhub" and t.get("client_source") != "nexhub":
+            continue
+        if flt == "external" and t.get("client_source") != "external":
+            continue
+        if flt == "nexhub_conf" and t.get("source") != "nexhub_conf":
+            continue
+        if flt == "nps" and t.get("source") != "nps":
+            continue
+        if flt == "enabled" and not t.get("enabled"):
+            continue
+        if flt == "disabled" and t.get("enabled"):
+            continue
+        if flt == "online" and not t.get("client_online"):
+            continue
+        if flt == "offline" and t.get("client_online"):
+            continue
+        out.append(t)
+    return out
+
+
 @router.get("/nps/tunnels")
-def admin_nps_tunnels(admin: dict = Depends(get_admin_user)):
+def admin_nps_tunnels(
+    q: str = "",
+    filter: str = "",
+    admin: dict = Depends(get_admin_user),
+):
     snap = build_admin_nps_snapshot()
-    return {"items": snap["tunnels"], "api_error": snap["api_error"]}
+    items = _filter_nps_tunnels(snap["tunnels"], q=q, mode=filter)
+    return {"items": items, "total": len(snap["tunnels"]), "api_error": snap["api_error"]}
 
 
 @router.post("/nps/tunnels")

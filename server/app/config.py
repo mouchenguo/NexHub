@@ -59,7 +59,7 @@ def _resolve_path(raw: str, default: Path) -> Path:
 @dataclass
 class Settings:
     app_name: str = "NexHub Server"
-    version: str = "0.3.4"
+    version: str = "0.3.5"
     base_dir: Path = BASE_DIR
     templates_dir: Path = BASE_DIR / "app" / "templates"
     static_dir: Path = BASE_DIR / "app" / "static"

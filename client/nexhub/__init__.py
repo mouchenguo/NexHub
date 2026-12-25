@@ -8,5 +8,4 @@ GUI（PyQt6）与本地服务（FastAPI）分层组织：
 - ``config``     本地 JSON 配置
 """
 
-__version__ = "0.3.4"
-APP_NAME = "NexHub"
+from .paths import APP_NAME, VERSION as __version__
