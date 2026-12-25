@@ -8,7 +8,7 @@ from typing import Any
 from ..api_client import ApiClient, ApiError
 from ..config import AppConfig, split_server_url
 from .demo_store import DemoStore
-from .npc_service import NpcManager
+from .npc_service import NpcManager, get_machine_id
 
 
 class TunnelService:
@@ -28,9 +28,15 @@ class TunnelService:
     def online(self) -> bool:
         return not self.config.demo_mode
 
+    def machine_identity(self) -> tuple[str, str]:
+        machine_id = get_machine_id()
+        hostname = (self.config.device_name or socket.gethostname() or "Windows-PC").strip()
+        return machine_id, hostname
+
     def list_hosts(self) -> list[dict]:
         if self.online:
-            return self.api.list_nps_hosts()
+            mid, _ = self.machine_identity()
+            return self.api.list_nps_hosts(machine_id=mid)
         return []
 
     def create_host(self, name: str) -> dict:
@@ -39,11 +45,15 @@ class TunnelService:
         name = name.strip()
         if not name:
             raise ValueError("请填写主机名称")
-        return self.api.create_nps_host({"name": name})
+        mid, hostname = self.machine_identity()
+        return self.api.create_nps_host(
+            {"name": name, "machine_id": mid, "hostname": hostname}
+        )
 
     def list_tunnels(self) -> list[dict]:
         if self.online:
-            return self.api.list_nps_tunnels()
+            mid, _ = self.machine_identity()
+            return self.api.list_nps_tunnels(machine_id=mid)
         return self.demo.list_nps_tunnels()
 
     def create_tunnel(
@@ -64,12 +74,18 @@ class TunnelService:
         if not local_host:
             raise ValueError("请填写本地服务 IP 或主机名")
         if self.online:
+            mid, hostname = self.machine_identity()
+            local_vkey = self._local_vkey()
             payload: dict[str, Any] = {
                 "name": name,
                 "local_host": local_host,
                 "local_port": int(local_port),
                 "rdp_task": bool(rdp_task),
                 "host_id": int(host_id) if host_id else None,
+                "machine_id": mid,
+                "hostname": hostname,
+                "local_vkey": local_vkey,
+                "client_managed": True,
             }
             if public_port is not None:
                 payload["public_port"] = int(public_port)
@@ -89,6 +105,16 @@ class TunnelService:
             public_port=public_port,
         )
 
+    def _local_vkey(self) -> str:
+        try:
+            cfg = self.npc.read_config()
+            vk = str(cfg.get("vkey") or "").strip()
+            if vk:
+                return vk
+        except Exception:  # noqa: BLE001
+            pass
+        return str(self.config.nps.vkey or "").strip()
+
     def ensure_local_tunnel(self, local_port: int = 3389, force: bool = False) -> dict | None:
         """安装/启动后确保当前设备在 NPS 中有主机、隧道和可用 NPC 配置。"""
         if not self.online:
@@ -96,12 +122,10 @@ class TunnelService:
         return self.auto_configure_local(local_port, force=force)
 
     def auto_configure_local(self, local_port: int = 3389, force: bool = False) -> dict:
-        """一键自动配置：服务端幂等创建 NPS 主机/隧道，本机写入 npc.conf 并重启 NPC。"""
+        """一键自动配置：按物理机 machine_id 幂等复用唯一主机，写入底部 [tcp_*] 并重启 NPC。"""
         if not self.online:
             raise RuntimeError("请先登录后再自动配置 NPC")
-        device_name = (
-            self.config.device_name or socket.gethostname() or "Windows PC"
-        ).strip()
+        mid, device_name = self.machine_identity()
         tunnel_name = f"RDP-{device_name}"[:64]
         try:
             response = self.api.auto_nps_tunnel(
@@ -111,6 +135,10 @@ class TunnelService:
                     "local_host": "127.0.0.1",
                     "local_port": int(local_port),
                     "rdp_task": True,
+                    "machine_id": mid,
+                    "hostname": device_name,
+                    "local_vkey": self._local_vkey(),
+                    "client_managed": True,
                 }
             )
         except ApiError as exc:
@@ -262,8 +290,26 @@ class TunnelService:
         return self.demo.delete_nps_tunnel(int(tunnel["id"]))
 
     # ------------------------------------------------------------------
+    def _host_tunnels(self, tunnel: dict) -> list[dict]:
+        """收集同一 NPS 主机下的全部隧道，供方案 A 整体写入底部 [tcp_*] 托管区。"""
+        try:
+            all_rows = self.list_tunnels()
+        except Exception:  # noqa: BLE001
+            return [tunnel]
+        target_cid = int(tunnel.get("nps_client_id") or 0)
+        target_hid = int(tunnel.get("host_id") or 0)
+        matched = [
+            row
+            for row in all_rows
+            if (target_hid and int(row.get("host_id") or 0) == target_hid)
+            or (target_cid and int(row.get("nps_client_id") or 0) == target_cid)
+        ]
+        if not matched:
+            return [tunnel]
+        return matched
+
     def apply_tunnel(self, tunnel: dict, force: bool = True) -> dict[str, Any]:
-        """将隧道 vkey 写入本机 npc.conf，并确保 NPC 正在运行。"""
+        """方案 A：保留原 npc.conf（有原生密钥时启用双配置 nexhub.conf），底部追加 [tcp_*]。"""
         if not self.online:
             return {"demo": True, "message": "离线体验不会写入本机 npc.conf"}
         server_addr = str(tunnel.get("server_addr") or "").strip()
@@ -275,34 +321,30 @@ class TunnelService:
 
         status = self.npc.status()
         if not status.get("installed") or not status.get("service_installed"):
-            # 未安装或缺少开机自启服务时，先解压内置资源/注册服务（可能触发 UAC）。
             status = self.npc.install()
         if not status.get("installed"):
             raise RuntimeError("NPC 安装失败，未找到 npc.exe")
 
-        current = self.npc.read_config() if status.get("config_exists") else {}
-        already_configured = (
-            current.get("server_addr") == target_server
-            and current.get("vkey") == vkey
-            and bool(status.get("running"))
+        host_tunnels = self._host_tunnels(tunnel)
+        sync_res = self.npc.sync_nexhub_config(
+            target_server,
+            vkey,
+            tunnels=host_tunnels,
+            known_vkey=str(self.config.nps.vkey or ""),
         )
-        changed = False
-        if force or not already_configured:
-            # 旧 vkey 必须在写文件前停止，否则 NPS 会看到旧客户端仍在线。
-            self.npc.apply_config(target_server, vkey)
-            changed = True
 
         status = self.npc.status()
         if not status.get("running"):
             raise RuntimeError(
-                "npc.conf 已写入，但 NPC 服务未运行。请检查管理员授权或 Npc 服务日志。"
+                "配置已写入，但 NPC 服务未运行。请检查管理员授权或 Npc 服务日志。"
             )
         if tunnel.get("public_address"):
             self.config.nps.host_domain = str(tunnel["public_address"]).strip()
         self._remember_local_config(server_addr, server_port, vkey)
         return {
-            "changed": changed,
-            "path": status.get("config_path", ""),
+            "changed": True,
+            "mode": sync_res.get("mode", "single"),
+            "path": sync_res.get("path") or status.get("config_path", ""),
             "status": status,
             "server_addr": target_server,
             "vkey": vkey,

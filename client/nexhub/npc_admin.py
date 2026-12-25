@@ -52,6 +52,23 @@ def run_request(request_path: str | Path) -> int:
                 )
             finally:
                 start_npc_service()
+        elif action == "sync_nexhub_config":
+            from .services.npc_service import (
+                start_npc_service,
+                stop_npc_service,
+                write_nexhub_npc_config,
+            )
+
+            stop_npc_service()
+            try:
+                data = write_nexhub_npc_config(
+                    str(payload.get("server_addr", "")),
+                    str(payload.get("vkey", "")),
+                    tunnels=list(payload.get("tunnels") or []),
+                    known_vkey=str(payload.get("known_vkey", "")),
+                )
+            finally:
+                start_npc_service()
         elif action == "restart":
             from .services.npc_service import restart_service
 

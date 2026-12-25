@@ -346,7 +346,6 @@ def main() -> int:
                 "app.nps_hosts.create_client",
                 return_value={"id": 501, "vkey": "test", "remark": "NexHub/tester"},
             ) as nps_create,
-            patch("app.routers.tunnels.update_client") as nps_update,
             patch("app.routers.tunnels.set_tunnel_enabled") as nps_state,
             patch("app.nps_hosts.delete_client") as nps_delete,
             patch("app.routers.tunnels.delete_tunnel") as nps_task_delete,
@@ -386,7 +385,6 @@ def main() -> int:
                 headers=test_headers,
             )
             check(edited.status_code == 200 and edited.json()["name"] == "重命名隧道", "编辑 NPS 隧道")
-            check(nps_update.called, "编辑隧道同步 NPS 备注")
             stopped = client.post(f"/api/tunnels/{tunnel_id}/stop", headers=test_headers)
             check(stopped.status_code == 200 and not stopped.json()["enabled"], "停用 NPS 隧道")
             started = client.post(f"/api/tunnels/{tunnel_id}/start", headers=test_headers)
@@ -518,7 +516,7 @@ def main() -> int:
             ("/admin/users", "用户管理"),
             ("/admin/shares", "共享资源"),
             ("/admin/oss", "OSS 系统配置"),
-            ("/admin/nps", "服务器与 NPS 配置"),
+            ("/admin/nps", "NPS 客户端与穿透管理"),
             ("/admin/logs", "全局日志"),
             ("/admin/settings", "系统设置"),
         ):

@@ -181,6 +181,42 @@ class ApiClient:
         data = self._request("GET", "/api/admin/logs", params=params)
         return data.get("items", data) if isinstance(data, dict) else data
 
+    # ------------------------------------------------------------------ 管理员 NPS
+    def admin_nps_clients(self) -> dict:
+        return self._request("GET", "/api/admin/nps/clients")
+
+    def admin_nps_create_client(self, payload: dict) -> dict:
+        return self._request("POST", "/api/admin/nps/clients", json=payload)
+
+    def admin_nps_update_client(self, client_id: int, payload: dict) -> dict:
+        return self._request("PATCH", f"/api/admin/nps/clients/{int(client_id)}", json=payload)
+
+    def admin_nps_toggle_client(self, client_id: int, enabled: bool) -> dict:
+        return self._request(
+            "POST",
+            f"/api/admin/nps/clients/{int(client_id)}/toggle",
+            params={"enabled": "true" if enabled else "false"},
+        )
+
+    def admin_nps_delete_client(self, client_id: int) -> dict:
+        return self._request("DELETE", f"/api/admin/nps/clients/{int(client_id)}")
+
+    def admin_nps_toggle_tunnel(
+        self, tunnel_id: int, source: str, enabled: bool
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/admin/nps/tunnels/{int(tunnel_id)}/toggle",
+            params={"source": source, "enabled": "true" if enabled else "false"},
+        )
+
+    def admin_nps_delete_tunnel(self, tunnel_id: int, source: str = "nps") -> dict:
+        return self._request(
+            "DELETE",
+            f"/api/admin/nps/tunnels/{int(tunnel_id)}",
+            params={"source": source},
+        )
+
     # ------------------------------------------------------------------ 共享
     def list_shares(self, scope: str = "public") -> list[dict]:
         data = self._request("GET", "/api/shares", params={"scope": scope})
@@ -277,9 +313,13 @@ class ApiClient:
         return self._request("DELETE", f"/api/devices/{quote(device_id)}", timeout=5)
 
     # ------------------------------------------------------------------ NPS 主机 / 隧道
-    def list_nps_hosts(self) -> list[dict]:
-        data = self._request("GET", "/api/nps/hosts")
+    def list_nps_hosts(self, machine_id: str = "") -> list[dict]:
+        params = {"machine_id": machine_id} if machine_id else {}
+        data = self._request("GET", "/api/nps/hosts", params=params)
         return data.get("items", data) if isinstance(data, dict) else data
+
+    def ensure_machine_nps_host(self, payload: dict) -> dict:
+        return self._request("POST", "/api/nps/hosts/ensure-machine", json=payload)
 
     def create_nps_host(self, payload: dict) -> dict:
         return self._request("POST", "/api/nps/hosts", json=payload)
@@ -287,8 +327,9 @@ class ApiClient:
     def delete_nps_host(self, host_id: int) -> dict:
         return self._request("DELETE", f"/api/nps/hosts/{host_id}")
 
-    def list_nps_tunnels(self) -> list[dict]:
-        data = self._request("GET", "/api/tunnels")
+    def list_nps_tunnels(self, machine_id: str = "") -> list[dict]:
+        params = {"machine_id": machine_id} if machine_id else {}
+        data = self._request("GET", "/api/tunnels", params=params)
         return data.get("items", data) if isinstance(data, dict) else data
 
     def create_nps_tunnel(self, payload: dict) -> dict:

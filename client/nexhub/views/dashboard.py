@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QScrollArea,
     QStackedWidget,
     QVBoxLayout,
@@ -509,6 +510,7 @@ class DashboardPage(BasePage):
         self._auto_approve: bool = False
         self._shares: list[dict] = []
         self._settings: dict = {}
+        self._nps_snapshot: dict = {}
         self._syncing_auto_approve = False
         self._logs_expanded = False
         super().__init__(ctx, parent)
@@ -537,6 +539,7 @@ class DashboardPage(BasePage):
         self.tab_segment.addItem("overview", "总览与日志")
         self.tab_segment.addItem("users", "用户管理")
         self.tab_segment.addItem("shares", "共享资源")
+        self.tab_segment.addItem("nps", "NPS 管理")
         self.tab_segment.addItem("settings", "服务器设置")
         self.tab_segment.currentItemChanged.connect(self._on_tab_changed)
         nav_row.addWidget(self.tab_segment)
@@ -549,16 +552,19 @@ class DashboardPage(BasePage):
         self.overview_tab = self._build_overview_tab()
         self.users_tab = self._build_users_tab()
         self.shares_tab = self._build_shares_tab()
+        self.nps_tab = self._build_nps_tab()
         self.settings_tab = self._build_settings_tab()
         self.stack.addWidget(self.overview_tab)
         self.stack.addWidget(self.users_tab)
         self.stack.addWidget(self.shares_tab)
+        self.stack.addWidget(self.nps_tab)
         self.stack.addWidget(self.settings_tab)
         self.content_layout.addWidget(self.stack, 1)
         self.tab_segment.setCurrentItem("overview")
         self._render_current_logs()
         self._render_users()
         self._render_shares()
+        self._render_nps()
 
     def _build_overview_tab(self) -> QWidget:
         page = QWidget()
@@ -843,6 +849,7 @@ class DashboardPage(BasePage):
             "overview": self.overview_tab,
             "users": self.users_tab,
             "shares": self.shares_tab,
+            "nps": self.nps_tab,
             "settings": self.settings_tab,
         }
         target = mapping.get(route_key, self.overview_tab)
@@ -902,6 +909,7 @@ class DashboardPage(BasePage):
         users_resp, users_status = _safe(self.ctx.api.admin_list_users, {})
         shares_resp, _ = _safe(self.ctx.api.admin_list_shares, [])
         settings_resp, _ = _safe(self.ctx.api.admin_get_settings, {})
+        nps_resp, _ = _safe(self.ctx.api.admin_nps_clients, {})
         return {
             "ok": True,
             "data": overview,
@@ -909,6 +917,7 @@ class DashboardPage(BasePage):
             "users_status": users_status,
             "shares": shares_resp if isinstance(shares_resp, list) else [],
             "settings": settings_resp if isinstance(settings_resp, dict) else {},
+            "nps": nps_resp if isinstance(nps_resp, dict) else {},
         }
 
     def _apply(self, result: dict) -> None:
@@ -976,6 +985,9 @@ class DashboardPage(BasePage):
 
         self._settings = dict(result.get("settings") or {})
         self._apply_settings()
+
+        self._nps_snapshot = dict(result.get("nps") or {})
+        self._render_nps()
 
     def _apply_fallback(self, payload: dict) -> None:
         self._overview = {}
@@ -1482,6 +1494,279 @@ class DashboardPage(BasePage):
         self._run_admin_action(
             self.ctx.api.admin_update_settings, {"oss_network": network}
         )
+
+    def _build_nps_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.nps_total_card = StatCard("NPS 客户端", "--", "含外部原生", FIF.VPN)
+        self.nps_online_card = StatCard("在线主机", "--", "当前已连接", FIF.CONNECT)
+        self.nps_tunnel_card = StatCard("TCP 隧道", "--", "全部转发规则", FIF.LINK)
+        self.nps_node_card = StatCard("Bridge 节点", "--", "8024 探测", FIF.CLOUD)
+        for col, card in enumerate(
+            (self.nps_total_card, self.nps_online_card, self.nps_tunnel_card, self.nps_node_card)
+        ):
+            grid.addWidget(card, 0, col)
+        layout.addLayout(grid)
+
+        clients_card, clients_layout = make_card(18, 12)
+        c_head, c_actions = section_header(
+            "NPS 客户端管理",
+            "一机一客户端；支持手动核对、改备注、复制 vkey、启停与清理历史重复客户端",
+        )
+        c_actions.addWidget(
+            make_button("新建客户端", primary=True, icon=FIF.ADD, on_click=self._nps_create_client)
+        )
+        clients_layout.addWidget(c_head)
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(8)
+        self.nps_search = SearchLineEdit()
+        self.nps_search.setPlaceholderText("搜索备注 / ID / 主机名")
+        self.nps_search.setMinimumWidth(180)
+        self.nps_search.setMaximumWidth(280)
+        self.nps_search.textChanged.connect(self._render_nps_lists)
+        filter_row.addWidget(self.nps_search)
+        self.nps_filter = ComboBox()
+        self.nps_filter.addItems(["全部来源", "仅 NexHub 主机", "仅外部原生", "仅在线", "仅离线"])
+        self.nps_filter.setFixedWidth(148)
+        self.nps_filter.currentIndexChanged.connect(self._render_nps_lists)
+        filter_row.addWidget(self.nps_filter)
+        filter_row.addStretch(1)
+        self.nps_api_hint = CaptionLabel("")
+        filter_row.addWidget(self.nps_api_hint)
+        clients_layout.addLayout(filter_row)
+
+        self.nps_clients_host = QWidget()
+        self.nps_clients_layout = QVBoxLayout(self.nps_clients_host)
+        self.nps_clients_layout.setContentsMargins(0, 0, 0, 0)
+        self.nps_clients_layout.setSpacing(8)
+        clients_layout.addWidget(self.nps_clients_host)
+        layout.addWidget(clients_card)
+
+        tunnels_card, tunnels_layout = make_card(18, 12)
+        t_head, _t_actions = section_header(
+            "TCP 隧道总览",
+            "查看全部 NPS 客户端下的 TCP 转发规则，支持启停与删除",
+        )
+        tunnels_layout.addWidget(t_head)
+        self.nps_tunnels_host = QWidget()
+        self.nps_tunnels_layout = QVBoxLayout(self.nps_tunnels_host)
+        self.nps_tunnels_layout.setContentsMargins(0, 0, 0, 0)
+        self.nps_tunnels_layout.setSpacing(6)
+        tunnels_layout.addWidget(self.nps_tunnels_host)
+        layout.addWidget(tunnels_card)
+        layout.addStretch(1)
+        return page
+
+    def _render_nps(self) -> None:
+        if not hasattr(self, "nps_total_card"):
+            return
+        snap = self._nps_snapshot or {}
+        summary = snap.get("summary") or {}
+        status = snap.get("status") or {}
+        total = int(summary.get("total_clients") or 0)
+        online = int(summary.get("online_clients") or 0)
+        nx_cnt = int(summary.get("nexhub_clients") or 0)
+        ext_cnt = int(summary.get("external_clients") or 0)
+        t_cnt = int(summary.get("total_tunnels") or 0)
+        self.nps_total_card.set_value(str(total), f"NexHub {nx_cnt} · 外部 {ext_cnt}")
+        self.nps_online_card.set_value(str(online), f"离线 {max(0, total - online)}")
+        self.nps_tunnel_card.set_value(str(t_cnt), "含 npc.conf 托管")
+        node_ok = bool(status.get("online"))
+        cfg = snap.get("config") or {}
+        self.nps_node_card.set_value(
+            "在线" if node_ok else ("--" if not snap else "离线"),
+            f"{cfg.get('server_addr') or '--'}:{cfg.get('server_port') or 8024}",
+        )
+        err = str(snap.get("api_error") or "")
+        self.nps_api_hint.setText(f"警告：{err}" if err else f"共 {total} 个客户端")
+        self._render_nps_lists()
+
+    def _render_nps_lists(self) -> None:
+        clear_layout(self.nps_clients_layout)
+        clear_layout(self.nps_tunnels_layout)
+        snap = self._nps_snapshot or {}
+        clients = list(snap.get("clients") or [])
+        tunnels = list(snap.get("tunnels") or [])
+        kw = self.nps_search.text().strip().lower()
+        mode = self.nps_filter.currentIndex()
+
+        filtered = []
+        for c in clients:
+            hay = f"{c.get('client_id')} {c.get('remark')} {c.get('hostname')} {c.get('machine_id')} {c.get('owner_username')}".lower()
+            if kw and kw not in hay:
+                continue
+            if mode == 1 and c.get("source") != "nexhub":
+                continue
+            if mode == 2 and c.get("source") != "external":
+                continue
+            if mode == 3 and not c.get("online"):
+                continue
+            if mode == 4 and c.get("online"):
+                continue
+            filtered.append(c)
+
+        if not filtered:
+            self.nps_clients_layout.addWidget(
+                EmptyState("暂无匹配的 NPS 客户端", "可刷新数据或切换筛选条件。", FIF.VPN)
+            )
+        for c in filtered:
+            cid = int(c.get("client_id") or 0)
+            remark = str(c.get("remark") or f"Client #{cid}")
+            vkey = str(c.get("vkey") or "")
+            is_nx = c.get("source") == "nexhub"
+            is_online = bool(c.get("online"))
+            is_enabled = bool(c.get("enabled", True))
+            row_card = InsetSurface(10, self.nps_clients_host)
+            row = QHBoxLayout(row_card)
+            row.setContentsMargins(14, 10, 14, 10)
+            row.setSpacing(10)
+
+            info = QVBoxLayout()
+            info.setSpacing(3)
+            top = QHBoxLayout()
+            top.setSpacing(6)
+            top.addWidget(StrongBodyLabel(f"#{cid} · {remark}"))
+            top.addWidget(
+                status_pill("NexHub 主机" if is_nx else "外部原生", tone="accent" if is_nx else "")
+            )
+            top.addWidget(
+                status_pill("在线" if is_online else "离线", tone="success" if is_online else "")
+            )
+            if not is_enabled:
+                top.addWidget(status_pill("已停用", tone="danger"))
+            top.addStretch(1)
+            info.addLayout(top)
+            mid_text = f" · 指纹 {str(c.get('machine_id'))[:12]}…" if c.get("machine_id") else ""
+            meta = CaptionLabel(
+                f"流量 {human_size(int(c.get('flow_total') or 0))} · 连接 {int(c.get('now_conn') or 0)}"
+                f" · 隧道 {int(c.get('tunnel_count') or 0)} 条 · vkey {vkey[:10]}…{mid_text}"
+            )
+            info.addWidget(meta)
+            row.addLayout(info, 1)
+
+            row.addWidget(
+                make_button(
+                    "复制密钥",
+                    transparent=True,
+                    icon=FIF.COPY,
+                    on_click=lambda _=False, vk=vkey: (
+                        QApplication.clipboard().setText(vk),
+                        self.ctx.notify("vkey 已复制", "success"),
+                    ),
+                )
+            )
+            row.addWidget(
+                make_button(
+                    "改备注",
+                    transparent=True,
+                    icon=FIF.EDIT,
+                    on_click=lambda _=False, i=cid, r=remark: self._nps_edit_remark(i, r),
+                )
+            )
+            row.addWidget(
+                make_button(
+                    "停用" if is_enabled else "启用",
+                    transparent=True,
+                    on_click=lambda _=False, i=cid, nxt=not is_enabled: self._run_admin_action(
+                        self.ctx.api.admin_nps_toggle_client, i, nxt
+                    ),
+                )
+            )
+            row.addWidget(
+                make_button(
+                    "删除",
+                    transparent=True,
+                    icon=FIF.DELETE,
+                    on_click=lambda _=False, i=cid, r=remark, nx=is_nx: self._nps_delete_client(i, r, nx),
+                )
+            )
+            self.nps_clients_layout.addWidget(row_card)
+
+        if not tunnels:
+            self.nps_tunnels_layout.addWidget(CaptionLabel("暂无 TCP 隧道规则"))
+        for t in tunnels:
+            tid = int(t.get("id") or 0)
+            src = str(t.get("source") or "nps")
+            enabled = bool(t.get("enabled", True))
+            tcard = InsetSurface(10, self.nps_tunnels_host)
+            trow = QHBoxLayout(tcard)
+            trow.setContentsMargins(14, 8, 14, 8)
+            trow.setSpacing(10)
+            tinfo = QVBoxLayout()
+            tinfo.setSpacing(2)
+            tinfo.addWidget(
+                StrongBodyLabel(
+                    f"#{tid} · {t.get('client_remark') or ''} → 公网 :{t.get('public_port') or '--'}"
+                )
+            )
+            tinfo.addWidget(
+                CaptionLabel(
+                    f"本地 {t.get('target') or '--'} · {t.get('remark') or '无备注'}"
+                    f" · {'npc.conf 托管' if src == 'nexhub_conf' else 'NPS 任务'}"
+                )
+            )
+            trow.addLayout(tinfo, 1)
+            trow.addWidget(
+                status_pill("启用" if enabled else "停用", tone="success" if enabled else "danger")
+            )
+            trow.addWidget(
+                make_button(
+                    "停用" if enabled else "启用",
+                    transparent=True,
+                    on_click=lambda _=False, i=tid, s=src, nxt=not enabled: self._run_admin_action(
+                        self.ctx.api.admin_nps_toggle_tunnel, i, s, nxt
+                    ),
+                )
+            )
+            trow.addWidget(
+                make_button(
+                    "删除",
+                    transparent=True,
+                    icon=FIF.DELETE,
+                    on_click=lambda _=False, i=tid, s=src, p=t.get("public_port"): (
+                        self._run_admin_action(self.ctx.api.admin_nps_delete_tunnel, i, s)
+                        if ask_confirm(self, "删除 TCP 隧道", f"确定删除隧道 #{i}（端口 {p}）？")
+                        else None
+                    ),
+                )
+            )
+            self.nps_tunnels_layout.addWidget(tcard)
+
+    def _nps_create_client(self) -> None:
+        remark, ok = QInputDialog.getText(
+            self, "新建 NPS 客户端", "备注 / 主机名（例如 NexHub/Host/Office-PC）："
+        )
+        if not ok or not remark.strip():
+            return
+        self._run_admin_action(
+            self.ctx.api.admin_nps_create_client, {"remark": remark.strip()}
+        )
+
+    def _nps_edit_remark(self, client_id: int, current_remark: str) -> None:
+        remark, ok = QInputDialog.getText(
+            self, f"修改客户端 #{client_id} 备注", "新备注：", text=current_remark
+        )
+        if not ok or not remark.strip():
+            return
+        self._run_admin_action(
+            self.ctx.api.admin_nps_update_client, client_id, {"remark": remark.strip()}
+        )
+
+    def _nps_delete_client(self, client_id: int, remark: str, is_nexhub: bool) -> None:
+        prefix = "" if is_nexhub else "警告：这是外部原生客户端！\n"
+        if not ask_confirm(
+            self,
+            "删除 NPS 客户端",
+            f"{prefix}确定永久删除客户端 #{client_id}「{remark}」及其关联记录？",
+        ):
+            return
+        self._run_admin_action(self.ctx.api.admin_nps_delete_client, client_id)
 
     # ------------------------------------------------------------------ 失败与外链
     def _on_failed(self, result) -> None:

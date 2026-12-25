@@ -133,6 +133,9 @@ CREATE TABLE IF NOT EXISTS nps_hosts (
     server_addr TEXT NOT NULL DEFAULT '',
     server_port INTEGER NOT NULL DEFAULT 8024,
     enabled INTEGER NOT NULL DEFAULT 1,
+    machine_id TEXT,
+    hostname TEXT NOT NULL DEFAULT '',
+    last_user_id INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -333,6 +336,19 @@ def init_db() -> None:
             conn.execute("ALTER TABLE nps_tunnels ADD COLUMN public_port INTEGER")
         if "host_id" not in tunnel_columns:
             conn.execute("ALTER TABLE nps_tunnels ADD COLUMN host_id INTEGER")
+        host_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(nps_hosts)").fetchall()
+        }
+        if "machine_id" not in host_columns:
+            conn.execute("ALTER TABLE nps_hosts ADD COLUMN machine_id TEXT")
+        if "hostname" not in host_columns:
+            conn.execute("ALTER TABLE nps_hosts ADD COLUMN hostname TEXT NOT NULL DEFAULT ''")
+        if "last_user_id" not in host_columns:
+            conn.execute("ALTER TABLE nps_hosts ADD COLUMN last_user_id INTEGER")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_nps_hosts_machine "
+            "ON nps_hosts(machine_id) WHERE machine_id IS NOT NULL AND machine_id <> ''"
+        )
         # 旧版本把每个隧道都建成独立 NPS 客户端。迁移成 host 记录，
         # 保留已经存在的客户端，后续创建隧道只复用对应主机。
         legacy_rows = conn.execute(

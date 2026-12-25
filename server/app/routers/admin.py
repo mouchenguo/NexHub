@@ -549,17 +549,170 @@ def admin_oss_network(
 # ---------------------------------------------------------------------- NPS
 @router.get("/admin/nps")
 def admin_nps(request: Request, admin: dict = Depends(admin_page_user)):
-    context = _base_context(admin, "nps", "服务器与 NPS 配置")
+    from .admin_api import build_admin_nps_snapshot
+
+    snap = build_admin_nps_snapshot()
+    context = _base_context(admin, "nps", "NPS 客户端与穿透管理")
     context.update(
         {
             "config": get_nps_config(),
-            "status": check_status(timeout=1.0),
+            "status": snap["status"],
+            "nps_api_error": snap["api_error"],
+            "nps_summary": snap["summary"],
+            "nps_clients": snap["clients"],
+            "nps_tunnels": snap["tunnels"],
             "tunnels": active_temp_tunnels(),
             "message": request.query_params.get("msg", ""),
             "message_type": request.query_params.get("type", "success"),
         }
     )
     return render(request, "admin/nps.html", context)
+
+
+@router.post("/admin/nps/clients")
+def admin_nps_create_client_form(
+    request: Request,
+    remark: str = Form(default=""),
+    vkey: str = Form(default=""),
+    admin: dict = Depends(admin_page_user),
+):
+    from ..nps_api import NpsApiError, create_client as nps_create_client
+    from ..security import generate_token
+
+    clean_remark = remark.strip()
+    if not clean_remark:
+        return _redirect("/admin/nps", "备注 / 主机名不能为空", "error")
+    try:
+        client = nps_create_client(clean_remark, vkey.strip() or generate_token(24))
+    except NpsApiError as exc:
+        return _redirect("/admin/nps", f"创建客户端失败：{exc}", "error")
+    db.log_event(
+        "info",
+        "admin",
+        f"网页后台创建 NPS 客户端：{clean_remark}（#{client['id']}）",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return _redirect("/admin/nps", f"已创建 NPS 客户端 #{client['id']}（{clean_remark}）")
+
+
+@router.post("/admin/nps/clients/{client_id}/remark")
+def admin_nps_edit_client_remark_form(
+    client_id: int,
+    request: Request,
+    remark: str = Form(default=""),
+    admin: dict = Depends(admin_page_user),
+):
+    from ..nps_api import NpsApiError, update_client as nps_update_client
+
+    clean_remark = remark.strip()
+    if not clean_remark:
+        return _redirect("/admin/nps", "备注不能为空", "error")
+    try:
+        nps_update_client(int(client_id), clean_remark)
+    except NpsApiError as exc:
+        return _redirect("/admin/nps", f"修改备注失败：{exc}", "error")
+    db.log_event(
+        "info",
+        "admin",
+        f"网页后台修改 NPS 客户端 #{client_id} 备注为：{clean_remark}",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return _redirect("/admin/nps", f"已更新客户端 #{client_id} 备注")
+
+
+@router.post("/admin/nps/clients/{client_id}/toggle")
+def admin_nps_toggle_client_form(
+    client_id: int,
+    request: Request,
+    enabled: int = Form(default=1),
+    admin: dict = Depends(admin_page_user),
+):
+    from ..nps_api import NpsApiError, set_client_enabled as nps_set_client_enabled
+
+    target = bool(int(enabled))
+    try:
+        nps_set_client_enabled(int(client_id), target)
+    except NpsApiError as exc:
+        return _redirect("/admin/nps", f"切换客户端状态失败：{exc}", "error")
+    db.execute(
+        "UPDATE nps_hosts SET enabled = ?, updated_at = ? WHERE nps_client_id = ?",
+        (1 if target else 0, db.utcnow(), int(client_id)),
+    )
+    return _redirect("/admin/nps", f"客户端 #{client_id} 已{'启用' if target else '停用'}")
+
+
+@router.post("/admin/nps/clients/{client_id}/delete")
+def admin_nps_delete_client_form(
+    client_id: int,
+    request: Request,
+    admin: dict = Depends(admin_page_user),
+):
+    from ..nps_api import NpsApiError, delete_client as nps_delete_client
+
+    try:
+        nps_delete_client(int(client_id))
+    except NpsApiError as exc:
+        return _redirect("/admin/nps", f"删除客户端失败：{exc}", "error")
+    db.execute("DELETE FROM nps_tunnels WHERE nps_client_id = ?", (int(client_id),))
+    db.execute("DELETE FROM nps_hosts WHERE nps_client_id = ?", (int(client_id),))
+    db.log_event(
+        "warning",
+        "admin",
+        f"网页后台删除 NPS 客户端 #{client_id}",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return _redirect("/admin/nps", f"已删除 NPS 客户端 #{client_id}")
+
+
+@router.post("/admin/nps/tasks/{tunnel_id}/toggle")
+def admin_nps_toggle_task_form(
+    tunnel_id: int,
+    request: Request,
+    source: str = Form(default="nps"),
+    enabled: int = Form(default=1),
+    admin: dict = Depends(admin_page_user),
+):
+    from ..nps_api import NpsApiError, set_tunnel_enabled as nps_set_tunnel_enabled
+
+    target = bool(int(enabled))
+    if source == "nexhub_conf":
+        db.execute(
+            "UPDATE nps_tunnels SET enabled = ?, updated_at = ? WHERE id = ?",
+            (1 if target else 0, db.utcnow(), int(tunnel_id)),
+        )
+    else:
+        try:
+            nps_set_tunnel_enabled(int(tunnel_id), target)
+        except NpsApiError as exc:
+            return _redirect("/admin/nps", f"切换隧道状态失败：{exc}", "error")
+        db.execute(
+            "UPDATE nps_tunnels SET enabled = ?, updated_at = ? WHERE nps_task_id = ?",
+            (1 if target else 0, db.utcnow(), int(tunnel_id)),
+        )
+    return _redirect("/admin/nps", f"隧道 #{tunnel_id} 已{'启用' if target else '停用'}")
+
+
+@router.post("/admin/nps/tasks/{tunnel_id}/delete")
+def admin_nps_delete_task_form(
+    tunnel_id: int,
+    request: Request,
+    source: str = Form(default="nps"),
+    admin: dict = Depends(admin_page_user),
+):
+    from ..nps_api import NpsApiError, delete_tunnel as nps_delete_tunnel
+
+    if source == "nexhub_conf":
+        db.execute("DELETE FROM nps_tunnels WHERE id = ?", (int(tunnel_id),))
+    else:
+        try:
+            nps_delete_tunnel(int(tunnel_id))
+        except NpsApiError as exc:
+            return _redirect("/admin/nps", f"删除隧道失败：{exc}", "error")
+        db.execute("DELETE FROM nps_tunnels WHERE nps_task_id = ?", (int(tunnel_id),))
+    return _redirect("/admin/nps", f"已删除隧道 #{tunnel_id}")
 
 
 @router.post("/admin/nps")

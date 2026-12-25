@@ -99,8 +99,21 @@ class MeshDeviceIn(BaseModel):
 
 class NpsHostCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    machine_id: str = Field(default="", max_length=128)
+    hostname: str = Field(default="", max_length=128)
 
-    @field_validator("name")
+    @field_validator("name", "machine_id", "hostname")
+    @classmethod
+    def strip_values(cls, value: str) -> str:
+        return value.strip()
+
+
+class NpsHostEnsureMachineIn(BaseModel):
+    machine_id: str = Field(min_length=4, max_length=128)
+    hostname: str = Field(default="", max_length=128)
+    local_vkey: str = Field(default="", max_length=128)
+
+    @field_validator("machine_id", "hostname", "local_vkey")
     @classmethod
     def strip_values(cls, value: str) -> str:
         return value.strip()
@@ -114,8 +127,47 @@ class NpsTunnelCreateIn(BaseModel):
     rdp_task: bool = False
     host_id: int | None = Field(default=None, ge=1)
     host_name: str = Field(default="", max_length=80)
+    machine_id: str = Field(default="", max_length=128)
+    hostname: str = Field(default="", max_length=128)
+    local_vkey: str = Field(default="", max_length=128)
+    client_managed: bool = False
 
-    @field_validator("name", "local_host")
+    @field_validator("name", "local_host", "machine_id", "hostname", "local_vkey")
+    @classmethod
+    def strip_values(cls, value: str) -> str:
+        return value.strip()
+
+
+class AdminNpsClientCreateIn(BaseModel):
+    remark: str = Field(min_length=1, max_length=160)
+    vkey: str = Field(default="", max_length=128)
+    rate_limit: int = Field(default=0, ge=0, le=1000000)
+    flow_limit: int = Field(default=0, ge=0, le=10000000)
+    max_conn: int = Field(default=0, ge=0, le=1000000)
+    max_tunnel: int = Field(default=0, ge=0, le=100000)
+
+    @field_validator("remark", "vkey")
+    @classmethod
+    def strip_values(cls, value: str) -> str:
+        return value.strip()
+
+
+class AdminNpsClientUpdateIn(BaseModel):
+    remark: str | None = Field(default=None, max_length=160)
+    enabled: bool | None = None
+    rate_limit: int | None = Field(default=None, ge=0, le=1000000)
+    flow_limit: int | None = Field(default=None, ge=0, le=10000000)
+    max_conn: int | None = Field(default=None, ge=0, le=1000000)
+    max_tunnel: int | None = Field(default=None, ge=0, le=100000)
+
+
+class AdminNpsTunnelCreateIn(BaseModel):
+    client_id: int = Field(ge=1)
+    public_port: int = Field(ge=1, le=65535)
+    target: str = Field(min_length=3, max_length=160)
+    remark: str = Field(default="", max_length=160)
+
+    @field_validator("target", "remark")
     @classmethod
     def strip_values(cls, value: str) -> str:
         return value.strip()

@@ -20,15 +20,28 @@ def host_payload(row: dict) -> dict:
         "server_addr": row.get("server_addr") or "",
         "server_port": int(row.get("server_port") or 8024),
         "enabled": bool(row.get("enabled", 1)),
+        "machine_id": row.get("machine_id") or "",
+        "hostname": row.get("hostname") or "",
+        "last_user_id": row.get("last_user_id"),
+        "owner_username": row.get("owner_username") or "",
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
     }
 
 
-def list_hosts(owner_id: int) -> list[dict]:
+def list_hosts(owner_id: int, machine_id: str = "") -> list[dict]:
+    mid = (machine_id or "").strip()
+    if mid:
+        return db.query_all(
+            "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
+            "LEFT JOIN users u ON u.id = h.owner_id "
+            "WHERE h.owner_id = ? OR h.machine_id = ? "
+            "ORDER BY CASE WHEN h.machine_id = ? THEN 0 ELSE 1 END, h.created_at ASC, h.id ASC",
+            (int(owner_id), mid, mid),
+        )
     return db.query_all(
         "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
-        "JOIN users u ON u.id = h.owner_id "
+        "LEFT JOIN users u ON u.id = h.owner_id "
         "WHERE h.owner_id = ? ORDER BY h.created_at ASC, h.id ASC",
         (int(owner_id),),
     )
@@ -37,22 +50,68 @@ def list_hosts(owner_id: int) -> list[dict]:
 def get_host(host_id: int, owner_id: int) -> dict | None:
     return db.query_one(
         "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
-        "JOIN users u ON u.id = h.owner_id WHERE h.id = ? AND h.owner_id = ?",
+        "LEFT JOIN users u ON u.id = h.owner_id WHERE h.id = ? AND h.owner_id = ?",
         (int(host_id), int(owner_id)),
+    )
+
+
+def get_host_for_access(host_id: int, owner_id: int, machine_id: str = "") -> dict | None:
+    """允许主机所有者或当前物理机（匹配 machine_id）访问同一主机。"""
+    mid = (machine_id or "").strip()
+    if mid:
+        row = db.query_one(
+            "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
+            "LEFT JOIN users u ON u.id = h.owner_id "
+            "WHERE h.id = ? AND (h.owner_id = ? OR h.machine_id = ?)",
+            (int(host_id), int(owner_id), mid),
+        )
+        if row:
+            return row
+    return get_host(host_id, owner_id)
+
+
+def find_host_by_machine(machine_id: str) -> dict | None:
+    mid = (machine_id or "").strip()
+    if not mid:
+        return None
+    return db.query_one(
+        "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
+        "LEFT JOIN users u ON u.id = h.owner_id "
+        "WHERE h.machine_id = ? LIMIT 1",
+        (mid,),
+    )
+
+
+def find_host_by_vkey(vkey: str) -> dict | None:
+    vk = (vkey or "").strip()
+    if not vk:
+        return None
+    return db.query_one(
+        "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
+        "LEFT JOIN users u ON u.id = h.owner_id "
+        "WHERE h.vkey = ? LIMIT 1",
+        (vk,),
     )
 
 
 def find_host(owner_id: int, name: str) -> dict | None:
     return db.query_one(
         "SELECT h.*, u.username AS owner_username FROM nps_hosts h "
-        "JOIN users u ON u.id = h.owner_id "
+        "LEFT JOIN users u ON u.id = h.owner_id "
         "WHERE h.owner_id = ? AND h.name = ? ORDER BY h.id ASC LIMIT 1",
         (int(owner_id), name),
     )
 
 
+def _host_remark(hostname: str) -> str:
+    label = (hostname or "PC").strip()
+    return f"NexHub/Host/{label}"[:160]
+
+
 def _remark(username: str, name: str) -> str:
-    return f"NexHub/{username}/{name}"[:160]
+    if name.startswith("Host-"):
+        return _host_remark(name[5:])
+    return f"NexHub/Host/{name}"[:160]
 
 
 def _new_client(username: str, name: str) -> tuple[int, str]:
@@ -75,14 +134,32 @@ def create_host(
     name: str,
     server_addr: str,
     server_port: int,
+    *,
+    machine_id: str = "",
+    hostname: str = "",
 ) -> dict:
-    client_id, vkey = _new_client(username, name)
+    clean_mid = (machine_id or "").strip() or None
+    clean_host = (hostname or name).strip()[:128]
+    client_id, vkey = _new_client(username, clean_host)
     now = db.utcnow()
     try:
         host_id = db.execute(
             "INSERT INTO nps_hosts(owner_id, name, nps_client_id, vkey, server_addr, "
-            "server_port, enabled, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            (int(owner_id), name, client_id, vkey, server_addr, int(server_port), now, now),
+            "server_port, enabled, machine_id, hostname, last_user_id, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+            (
+                int(owner_id),
+                name,
+                client_id,
+                vkey,
+                server_addr,
+                int(server_port),
+                clean_mid,
+                clean_host,
+                int(owner_id),
+                now,
+                now,
+            ),
         )
     except Exception:
         try:
@@ -91,6 +168,86 @@ def create_host(
             pass
         raise
     return get_host(host_id, owner_id) or {}
+
+
+def ensure_machine_host(
+    owner_id: int,
+    username: str,
+    *,
+    machine_id: str,
+    hostname: str,
+    local_vkey: str = "",
+    server_addr: str,
+    server_port: int,
+) -> tuple[dict, bool]:
+    """按物理机唯一指纹查找/认领/创建 NPS 主机，返回 (host, created)。"""
+    mid = (machine_id or "").strip()
+    clean_host = (hostname or f"PC-{mid[:6]}").strip()[:128]
+    host_name = f"Host-{clean_host}"[:80]
+
+    # 1) 优先按 machine_id 全局复用（不同账号登录同一台电脑共享同一个主机）
+    existing = find_host_by_machine(mid)
+    if existing:
+        db.execute(
+            "UPDATE nps_hosts SET last_user_id = ?, hostname = COALESCE(NULLIF(?, ''), hostname), "
+            "updated_at = ? WHERE id = ?",
+            (int(owner_id), clean_host, db.utcnow(), int(existing["id"])),
+        )
+        return repair_host(find_host_by_machine(mid) or existing), False
+
+    # 2) 若客户端上报了本机已有 vkey，尝试认领未被其他 machine_id 绑定的主机或原生客户端
+    vk = (local_vkey or "").strip()
+    if vk:
+        by_vk = find_host_by_vkey(vk)
+        if by_vk and not (by_vk.get("machine_id") or "").strip():
+            db.execute(
+                "UPDATE nps_hosts SET machine_id = ?, hostname = ?, last_user_id = ?, updated_at = ? "
+                "WHERE id = ?",
+                (mid, clean_host, int(owner_id), db.utcnow(), int(by_vk["id"])),
+            )
+            return repair_host(find_host_by_machine(mid) or by_vk), False
+        if by_vk is None:
+            try:
+                remote = find_client(vk)
+            except NpsApiError:
+                remote = None
+            if remote is not None:
+                remote_id = int(remote.get("Id") or remote.get("id") or 0)
+                if remote_id > 0:
+                    now = db.utcnow()
+                    db.execute(
+                        "INSERT INTO nps_hosts(owner_id, name, nps_client_id, vkey, server_addr, "
+                        "server_port, enabled, machine_id, hostname, last_user_id, created_at, updated_at) "
+                        "VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                        (
+                            int(owner_id),
+                            host_name,
+                            remote_id,
+                            vk,
+                            server_addr,
+                            int(server_port),
+                            mid,
+                            clean_host,
+                            int(owner_id),
+                            now,
+                            now,
+                        ),
+                    )
+                    claimed = find_host_by_machine(mid)
+                    if claimed:
+                        return claimed, False
+
+    # 3) 全新物理机：创建 1 个新的 NPS 客户端
+    created = create_host(
+        owner_id,
+        username,
+        host_name,
+        server_addr,
+        server_port,
+        machine_id=mid,
+        hostname=clean_host,
+    )
+    return created, True
 
 
 def repair_host(host: dict) -> dict:

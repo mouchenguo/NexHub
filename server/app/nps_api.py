@@ -140,7 +140,15 @@ def create_client(remark: str, vkey: str) -> dict:
     return {"id": client_id, "vkey": vkey, "remark": remark, "status": True}
 
 
-def update_client(client_id: int, remark: str) -> None:
+def update_client(
+    client_id: int,
+    remark: str | None = None,
+    *,
+    rate_limit: int | None = None,
+    flow_limit: int | None = None,
+    max_conn: int | None = None,
+    max_tunnel: int | None = None,
+) -> None:
     row = _find_by_id(client_id)
     if row is None:
         raise NpsApiError("NPS 客户端不存在")
@@ -150,11 +158,16 @@ def update_client(client_id: int, remark: str) -> None:
     flow = row.get("Flow") or row.get("flow") or {}
     if not isinstance(flow, dict):
         flow = {}
+    final_remark = (
+        remark.strip()
+        if remark is not None
+        else str(_row_value(row, "Remark", "remark") or "")
+    )
     _post(
         "/client/edit/",
         {
             "id": client_id,
-            "remark": remark,
+            "remark": final_remark,
             "vkey": _row_value(row, "VerifyKey", "vkey", "verify_key") or "",
             "u": _row_value(cnf, "U", "u") or "",
             "p": _row_value(cnf, "P", "p") or "",
@@ -163,12 +176,24 @@ def update_client(client_id: int, remark: str) -> None:
             "config_conn_allow": 1
             if _row_value(row, "ConfigConnAllow", "config_conn_allow")
             else 0,
-            "rate_limit": _row_value(row, "RateLimit", "rate_limit") or 0,
-            "flow_limit": _row_value(flow, "FlowLimit", "flow_limit") or 0,
-            "max_conn": _row_value(row, "MaxConn", "max_conn") or 0,
-            "max_tunnel": _row_value(row, "MaxTunnelNum", "max_tunnel") or 0,
+            "rate_limit": int(rate_limit)
+            if rate_limit is not None
+            else (_row_value(row, "RateLimit", "rate_limit") or 0),
+            "flow_limit": int(flow_limit)
+            if flow_limit is not None
+            else (_row_value(flow, "FlowLimit", "flow_limit") or 0),
+            "max_conn": int(max_conn)
+            if max_conn is not None
+            else (_row_value(row, "MaxConn", "max_conn") or 0),
+            "max_tunnel": int(max_tunnel)
+            if max_tunnel is not None
+            else (_row_value(row, "MaxTunnelNum", "max_tunnel") or 0),
         },
     )
+
+
+def get_client_by_id(client_id: int) -> dict | None:
+    return _find_by_id(client_id)
 
 
 def set_client_enabled(client_id: int, enabled: bool) -> None:

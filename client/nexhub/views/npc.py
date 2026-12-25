@@ -271,8 +271,9 @@ class NpcSettingsPanel(QWidget):
 
         install_dir = status.get("install_dir", "--")
         exe_path = status.get("exe_path", "--")
+        mode_text = "双配置并行 (npc.conf + nexhub.conf)" if status.get("config_mode") == "dual" else "单配置模式 (npc.conf 底部托管 [tcp_*])"
         self.install_path.setText(f"安装目录：{install_dir}\n核心文件：{exe_path}")
-        self.config_path_label.setText(f"配置文件：{status.get('config_path', '--')}")
+        self.config_path_label.setText(f"配置文件：{status.get('config_path', '--')} · {mode_text}")
 
         if installed:
             if service_installed:

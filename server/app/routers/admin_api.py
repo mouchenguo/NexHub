@@ -32,12 +32,28 @@ from ..registration import (
     set_auto_approve,
 )
 from ..schemas import (
+    AdminNpsClientCreateIn,
+    AdminNpsClientUpdateIn,
+    AdminNpsTunnelCreateIn,
     AdminResetPasswordIn,
     AdminSettingsIn,
     AdminUserQuotaIn,
     AdminUserReviewIn,
 )
-from ..security import hash_password
+from ..nps_api import (
+    NpsApiError,
+    create_client as nps_create_client,
+    create_tcp_tunnel as nps_create_tcp_tunnel,
+    delete_client as nps_delete_client,
+    delete_tunnel as nps_delete_tunnel,
+    list_clients as nps_list_clients,
+    list_tunnels as nps_list_tunnels,
+    set_client_enabled as nps_set_client_enabled,
+    set_tunnel_enabled as nps_set_tunnel_enabled,
+    update_client as nps_update_client,
+)
+from ..nps_service import get_config as get_nps_config
+from ..security import generate_token, hash_password
 from ..share_ops import cancel_share, fetch_share, remove_share
 
 router = APIRouter(prefix="/api/admin", tags=["admin-api"])
@@ -444,3 +460,403 @@ def admin_logs(
         params,
     )
     return {"items": rows}
+
+
+# ---------------------------------------------------------------------- NPS 管理
+def _gv(row: dict, *keys: str, default=None):
+    for key in keys:
+        if key in row:
+            return row[key]
+        for actual, val in row.items():
+            if actual.lower() == key.lower():
+                return val
+    return default
+
+
+def build_admin_nps_snapshot() -> dict:
+    """合并 NPS 实时客户端/隧道 与 NexHub 本地主机/隧道记录。"""
+    cfg = get_nps_config()
+    probe = check_nps_status(timeout=1.0)
+    api_error = ""
+    raw_clients: list[dict] = []
+    raw_tunnels: list[dict] = []
+    try:
+        raw_clients = nps_list_clients(limit=1000)
+    except NpsApiError as exc:
+        api_error = str(exc)
+    try:
+        raw_tunnels = nps_list_tunnels("tcp", limit=1000)
+    except NpsApiError as exc:
+        if not api_error:
+            api_error = str(exc)
+
+    hosts_by_cid: dict[int, dict] = {}
+    for h in db.query_all(
+        "SELECT h.*, u.username AS owner_username, lu.username AS last_username "
+        "FROM nps_hosts h "
+        "LEFT JOIN users u ON u.id = h.owner_id "
+        "LEFT JOIN users lu ON lu.id = h.last_user_id"
+    ):
+        cid = int(h.get("nps_client_id") or 0)
+        if cid > 0:
+            hosts_by_cid[cid] = h
+
+    db_tunnels = db.query_all(
+        "SELECT t.*, u.username AS owner_username FROM nps_tunnels t "
+        "LEFT JOIN users u ON u.id = t.owner_id ORDER BY t.id DESC"
+    )
+    db_tunnel_count_by_cid: dict[int, int] = {}
+    for t in db_tunnels:
+        cid = int(t.get("nps_client_id") or 0)
+        if cid > 0:
+            db_tunnel_count_by_cid[cid] = db_tunnel_count_by_cid.get(cid, 0) + 1
+
+    nps_tunnel_count_by_cid: dict[int, int] = {}
+    for item in raw_tunnels:
+        client_obj = _gv(item, "Client", "client") or {}
+        cid = int(_gv(client_obj, "Id", "id", default=0) or _gv(item, "ClientId", default=0) or 0)
+        if cid > 0:
+            nps_tunnel_count_by_cid[cid] = nps_tunnel_count_by_cid.get(cid, 0) + 1
+
+    clients: list[dict] = []
+    seen_cids: set[int] = set()
+    client_map: dict[int, dict] = {}
+    for row in raw_clients:
+        cid = int(_gv(row, "Id", "id", default=0) or 0)
+        if cid <= 0:
+            continue
+        seen_cids.add(cid)
+        host = hosts_by_cid.get(cid)
+        flow = _gv(row, "Flow", "flow") or {}
+        flow_in = int(_gv(flow, "InletFlow", "inlet_flow", default=0) or 0)
+        flow_out = int(_gv(flow, "ExportFlow", "export_flow", default=0) or 0)
+        remark = str(_gv(row, "Remark", "remark", default="") or "")
+        is_nexhub = host is not None or remark.startswith("NexHub/")
+        entry = {
+            "client_id": cid,
+            "remark": remark or (host.get("name") if host else f"Client #{cid}"),
+            "vkey": str(_gv(row, "VerifyKey", "vkey", "verify_key", default="") or ""),
+            "version": str(_gv(row, "Version", "version", default="") or ""),
+            "enabled": bool(_gv(row, "Status", "status", default=True)),
+            "online": bool(_gv(row, "IsConnect", "is_connect", default=False)),
+            "now_conn": int(_gv(row, "NowConn", "now_conn", default=0) or 0),
+            "flow_in": flow_in,
+            "flow_out": flow_out,
+            "flow_total": flow_in + flow_out,
+            "rate_limit": int(_gv(row, "RateLimit", "rate_limit", default=0) or 0),
+            "max_conn": int(_gv(row, "MaxConn", "max_conn", default=0) or 0),
+            "max_tunnel": int(_gv(row, "MaxTunnelNum", "max_tunnel", default=0) or 0),
+            "source": "nexhub" if is_nexhub else "external",
+            "host_id": int(host["id"]) if host else None,
+            "machine_id": str(host.get("machine_id") or "") if host else "",
+            "hostname": str(host.get("hostname") or host.get("name") or "") if host else "",
+            "owner_username": str(host.get("owner_username") or "") if host else "",
+            "last_username": str(host.get("last_username") or "") if host else "",
+            "nps_tunnel_count": nps_tunnel_count_by_cid.get(cid, 0),
+            "db_tunnel_count": db_tunnel_count_by_cid.get(cid, 0),
+            "tunnel_count": max(
+                nps_tunnel_count_by_cid.get(cid, 0),
+                db_tunnel_count_by_cid.get(cid, 0),
+            ),
+        }
+        clients.append(entry)
+        client_map[cid] = entry
+
+    clients.sort(key=lambda c: (0 if c["online"] else 1, 0 if c["source"] == "nexhub" else 1, c["client_id"]))
+
+    tunnels: list[dict] = []
+    seen_task_ids: set[int] = set()
+    for item in raw_tunnels:
+        task_id = int(_gv(item, "Id", "id", default=0) or 0)
+        seen_task_ids.add(task_id)
+        client_obj = _gv(item, "Client", "client") or {}
+        cid = int(_gv(client_obj, "Id", "id", default=0) or 0)
+        target_obj = _gv(item, "Target", "target") or {}
+        target_str = (
+            str(_gv(target_obj, "TargetStr", "target_str", default="") or "")
+            if isinstance(target_obj, dict)
+            else str(target_obj or "")
+        )
+        flow = _gv(item, "Flow", "flow") or {}
+        t_in = int(_gv(flow, "InletFlow", "inlet_flow", default=0) or 0)
+        t_out = int(_gv(flow, "ExportFlow", "export_flow", default=0) or 0)
+        cinfo = client_map.get(cid)
+        tunnels.append(
+            {
+                "id": task_id,
+                "source": "nps",
+                "task_id": task_id,
+                "db_id": None,
+                "client_id": cid,
+                "client_remark": cinfo["remark"] if cinfo else str(_gv(client_obj, "Remark", "remark", default="") or f"#{cid}"),
+                "client_online": bool(cinfo["online"]) if cinfo else bool(_gv(client_obj, "IsConnect", default=False)),
+                "remark": str(_gv(item, "Remark", "remark", default="") or ""),
+                "public_port": int(_gv(item, "Port", "port", default=0) or 0),
+                "target": target_str,
+                "enabled": bool(_gv(item, "Status", "status", default=True)),
+                "flow_total": t_in + t_out,
+                "now_conn": int(_gv(item, "NowConn", "now_conn", default=0) or 0),
+            }
+        )
+
+    for row in db_tunnels:
+        task_id = int(row.get("nps_task_id") or 0)
+        if task_id and task_id in seen_task_ids:
+            continue
+        cid = int(row.get("nps_client_id") or 0)
+        cinfo = client_map.get(cid)
+        tunnels.append(
+            {
+                "id": int(row["id"]),
+                "source": "nexhub_conf",
+                "task_id": task_id or None,
+                "db_id": int(row["id"]),
+                "client_id": cid,
+                "client_remark": cinfo["remark"] if cinfo else f"#{cid}",
+                "client_online": bool(cinfo["online"]) if cinfo else False,
+                "remark": f"{row.get('name') or ''} (@{row.get('owner_username') or ''})".strip(),
+                "public_port": int(row.get("public_port") or 0),
+                "target": f"{row.get('local_host') or '127.0.0.1'}:{row.get('local_port') or ''}",
+                "enabled": bool(row.get("enabled", 1)),
+                "flow_total": 0,
+                "now_conn": 0,
+            }
+        )
+
+    return {
+        "status": probe,
+        "config": {
+            "server_addr": str(cfg.get("server_addr") or ""),
+            "server_port": int(cfg.get("server_port") or 8024),
+            "domain": str(cfg.get("domain") or ""),
+            "api_url": str(cfg.get("api_url") or ""),
+        },
+        "api_error": api_error,
+        "summary": {
+            "total_clients": len(clients),
+            "online_clients": sum(1 for c in clients if c["online"]),
+            "nexhub_clients": sum(1 for c in clients if c["source"] == "nexhub"),
+            "external_clients": sum(1 for c in clients if c["source"] == "external"),
+            "total_tunnels": len(tunnels),
+        },
+        "clients": clients,
+        "tunnels": tunnels,
+    }
+
+
+@router.get("/nps/clients")
+def admin_nps_clients(admin: dict = Depends(get_admin_user)):
+    return build_admin_nps_snapshot()
+
+
+@router.post("/nps/clients")
+def admin_nps_create_client(
+    payload: AdminNpsClientCreateIn,
+    request: Request,
+    admin: dict = Depends(get_admin_user),
+):
+    vkey = payload.vkey or generate_token(24)
+    try:
+        client = nps_create_client(payload.remark, vkey)
+        if any(
+            v > 0
+            for v in (
+                payload.rate_limit,
+                payload.flow_limit,
+                payload.max_conn,
+                payload.max_tunnel,
+            )
+        ):
+            nps_update_client(
+                int(client["id"]),
+                payload.remark,
+                rate_limit=payload.rate_limit,
+                flow_limit=payload.flow_limit,
+                max_conn=payload.max_conn,
+                max_tunnel=payload.max_tunnel,
+            )
+    except NpsApiError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.log_event(
+        "info",
+        "admin",
+        f"创建 NPS 客户端：{payload.remark}（#{client['id']}）",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return {"ok": True, "client": client}
+
+
+@router.patch("/nps/clients/{client_id}")
+def admin_nps_update_client(
+    client_id: int,
+    payload: AdminNpsClientUpdateIn,
+    request: Request,
+    admin: dict = Depends(get_admin_user),
+):
+    try:
+        if any(
+            v is not None
+            for v in (
+                payload.remark,
+                payload.rate_limit,
+                payload.flow_limit,
+                payload.max_conn,
+                payload.max_tunnel,
+            )
+        ):
+            nps_update_client(
+                int(client_id),
+                payload.remark,
+                rate_limit=payload.rate_limit,
+                flow_limit=payload.flow_limit,
+                max_conn=payload.max_conn,
+                max_tunnel=payload.max_tunnel,
+            )
+        if payload.enabled is not None:
+            nps_set_client_enabled(int(client_id), bool(payload.enabled))
+    except NpsApiError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.log_event(
+        "info",
+        "admin",
+        f"更新 NPS 客户端 #{client_id}",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return {"ok": True}
+
+
+@router.post("/nps/clients/{client_id}/toggle")
+def admin_nps_toggle_client(
+    client_id: int,
+    enabled: bool = Query(...),
+    request: Request = None,
+    admin: dict = Depends(get_admin_user),
+):
+    try:
+        nps_set_client_enabled(int(client_id), bool(enabled))
+    except NpsApiError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.execute(
+        "UPDATE nps_hosts SET enabled = ?, updated_at = ? WHERE nps_client_id = ?",
+        (1 if enabled else 0, db.utcnow(), int(client_id)),
+    )
+    db.log_event(
+        "info",
+        "admin",
+        f"{'启用' if enabled else '停用'} NPS 客户端 #{client_id}",
+        user_id=int(admin["id"]),
+        ip=client_ip(request) if request else "",
+    )
+    return {"ok": True}
+
+
+@router.delete("/nps/clients/{client_id}")
+def admin_nps_delete_client(
+    client_id: int,
+    request: Request,
+    admin: dict = Depends(get_admin_user),
+):
+    try:
+        nps_delete_client(int(client_id))
+    except NpsApiError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.execute("DELETE FROM nps_tunnels WHERE nps_client_id = ?", (int(client_id),))
+    db.execute("DELETE FROM nps_hosts WHERE nps_client_id = ?", (int(client_id),))
+    db.log_event(
+        "warning",
+        "admin",
+        f"删除 NPS 客户端 #{client_id}（含关联记录）",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return {"ok": True}
+
+
+@router.get("/nps/tunnels")
+def admin_nps_tunnels(admin: dict = Depends(get_admin_user)):
+    snap = build_admin_nps_snapshot()
+    return {"items": snap["tunnels"], "api_error": snap["api_error"]}
+
+
+@router.post("/nps/tunnels")
+def admin_nps_create_tunnel(
+    payload: AdminNpsTunnelCreateIn,
+    request: Request,
+    admin: dict = Depends(get_admin_user),
+):
+    try:
+        task = nps_create_tcp_tunnel(
+            int(payload.client_id),
+            payload.target,
+            int(payload.public_port),
+            payload.remark or f"Admin/{payload.public_port}",
+        )
+    except NpsApiError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.log_event(
+        "info",
+        "admin",
+        f"新建 NPS TCP 隧道：{payload.target} -> :{payload.public_port}（客户端 #{payload.client_id}）",
+        user_id=int(admin["id"]),
+        ip=client_ip(request),
+    )
+    return {"ok": True, "tunnel": task}
+
+
+@router.post("/nps/tunnels/{tunnel_id}/toggle")
+def admin_nps_toggle_tunnel(
+    tunnel_id: int,
+    source: str = Query(default="nps"),
+    enabled: bool = Query(...),
+    request: Request = None,
+    admin: dict = Depends(get_admin_user),
+):
+    if source == "nexhub_conf":
+        db.execute(
+            "UPDATE nps_tunnels SET enabled = ?, updated_at = ? WHERE id = ?",
+            (1 if enabled else 0, db.utcnow(), int(tunnel_id)),
+        )
+    else:
+        try:
+            nps_set_tunnel_enabled(int(tunnel_id), bool(enabled))
+        except NpsApiError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        db.execute(
+            "UPDATE nps_tunnels SET enabled = ?, updated_at = ? WHERE nps_task_id = ?",
+            (1 if enabled else 0, db.utcnow(), int(tunnel_id)),
+        )
+    db.log_event(
+        "info",
+        "admin",
+        f"{'启用' if enabled else '停用'} NPS TCP 隧道 #{tunnel_id}（{source}）",
+        user_id=int(admin["id"]),
+        ip=client_ip(request) if request else "",
+    )
+    return {"ok": True}
+
+
+@router.delete("/nps/tunnels/{tunnel_id}")
+def admin_nps_delete_tunnel(
+    tunnel_id: int,
+    source: str = Query(default="nps"),
+    request: Request = None,
+    admin: dict = Depends(get_admin_user),
+):
+    if source == "nexhub_conf":
+        db.execute("DELETE FROM nps_tunnels WHERE id = ?", (int(tunnel_id),))
+    else:
+        try:
+            nps_delete_tunnel(int(tunnel_id))
+        except NpsApiError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        db.execute("DELETE FROM nps_tunnels WHERE nps_task_id = ?", (int(tunnel_id),))
+    db.log_event(
+        "warning",
+        "admin",
+        f"删除 NPS TCP 隧道 #{tunnel_id}（{source}）",
+        user_id=int(admin["id"]),
+        ip=client_ip(request) if request else "",
+    )
+    return {"ok": True}

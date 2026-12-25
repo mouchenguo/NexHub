@@ -1,5 +1,176 @@
 {% extends "admin/base.html" %}
 {% block content %}
+<div class="stats-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:16px;">
+    <section class="card" style="padding:16px 18px;">
+        <div class="muted" style="font-size:12px;">NPS 客户端总数</div>
+        <div style="font-size:26px;font-weight:700;margin-top:4px;">{{ nps_summary.total_clients }}</div>
+        <div class="muted" style="font-size:12px;margin-top:2px;">NexHub {{ nps_summary.nexhub_clients }} · 外部 {{ nps_summary.external_clients }}</div>
+    </section>
+    <section class="card" style="padding:16px 18px;">
+        <div class="muted" style="font-size:12px;">在线主机</div>
+        <div style="font-size:26px;font-weight:700;margin-top:4px;color:#22c55e;">{{ nps_summary.online_clients }}</div>
+        <div class="muted" style="font-size:12px;margin-top:2px;">离线 {{ nps_summary.total_clients - nps_summary.online_clients }}</div>
+    </section>
+    <section class="card" style="padding:16px 18px;">
+        <div class="muted" style="font-size:12px;">TCP 隧道总数</div>
+        <div style="font-size:26px;font-weight:700;margin-top:4px;">{{ nps_summary.total_tunnels }}</div>
+        <div class="muted" style="font-size:12px;margin-top:2px;">含 npc.conf 托管与服务端任务</div>
+    </section>
+    <section class="card" style="padding:16px 18px;">
+        <div class="muted" style="font-size:12px;">Bridge 节点状态</div>
+        <div style="margin-top:8px;"><span class="badge {{ 'badge-green' if status.online else 'badge-red' }}">{{ '可达' if status.online else '不可达' }}</span></div>
+        <div class="muted" style="font-size:12px;margin-top:4px;">{{ config.server_addr or '未配置' }}:{{ config.server_port }}</div>
+    </section>
+</div>
+
+{% if nps_api_error %}
+<div class="flash error" style="margin-bottom:16px;">NPS 管理 API 警告：{{ nps_api_error }}</div>
+{% endif %}
+
+<section class="card" style="margin-bottom:16px;">
+    <div class="card-head" style="flex-wrap:wrap;gap:10px;">
+        <div>
+            <h2>NPS 客户端管理</h2>
+            <p>一机一客户端；支持手动核对、启停、修改备注、复制 vkey 与清理历史重复客户端</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="nps-client-search" placeholder="搜索备注 / ID / 主机名" style="width:200px;">
+            <select id="nps-client-filter">
+                <option value="all">全部来源</option>
+                <option value="nexhub">仅 NexHub 主机</option>
+                <option value="external">仅外部原生</option>
+                <option value="online">仅在线</option>
+                <option value="offline">仅离线</option>
+            </select>
+        </div>
+    </div>
+
+    <form method="post" action="/admin/nps/clients" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <input type="text" name="remark" placeholder="新客户端备注（如 NexHub/Host/Office-PC）" required style="flex:1;min-width:220px;">
+        <input type="text" name="vkey" placeholder="自定义 vkey（留空自动生成）" style="width:220px;">
+        <button class="btn btn-primary btn-sm" type="submit">新建客户端</button>
+    </form>
+
+    <div class="table-wrap">
+        <table id="nps-clients-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>备注 / 绑定主机</th>
+                    <th>来源</th>
+                    <th>状态</th>
+                    <th>流量 / 连接</th>
+                    <th>隧道数</th>
+                    <th>vkey</th>
+                    <th class="right">操作</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for c in nps_clients %}
+            <tr data-source="{{ c.source }}" data-online="{{ 'online' if c.online else 'offline' }}" data-search="{{ c.client_id }} {{ c.remark }} {{ c.hostname }} {{ c.machine_id }} {{ c.owner_username }}">
+                <td><strong>#{{ c.client_id }}</strong></td>
+                <td>
+                    <strong>{{ c.remark }}</strong>
+                    {% if c.machine_id %}
+                    <small class="block muted">机器指纹: {{ c.machine_id[:12] }}…{% if c.last_username %} · 最近 @{{ c.last_username }}{% endif %}</small>
+                    {% elif c.owner_username %}
+                    <small class="block muted">历史创建: @{{ c.owner_username }}</small>
+                    {% endif %}
+                </td>
+                <td>
+                    <span class="badge {{ 'badge-blue' if c.source == 'nexhub' else '' }}">{{ 'NexHub 主机' if c.source == 'nexhub' else '外部原生' }}</span>
+                </td>
+                <td>
+                    <span class="badge {{ 'badge-green' if c.online else '' }}">{{ '在线' if c.online else '离线' }}</span>
+                    {% if not c.enabled %}
+                    <span class="badge badge-red">已停用</span>
+                    {% endif %}
+                    {% if c.version %}<small class="block muted">{{ c.version }}</small>{% endif %}
+                </td>
+                <td>
+                    {{ c.flow_total | filesize }}
+                    <small class="block muted">连接 {{ c.now_conn }}</small>
+                </td>
+                <td><strong>{{ c.tunnel_count }}</strong></td>
+                <td>
+                    <code style="font-size:12px;">{{ c.vkey[:10] }}…</code>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText('{{ c.vkey }}');this.textContent='已复制';setTimeout(()=>this.textContent='复制',1200);">复制</button>
+                </td>
+                <td class="right" style="white-space:nowrap;">
+                    <form method="post" action="/admin/nps/clients/{{ c.client_id }}/remark" style="display:inline;">
+                        <input type="hidden" name="remark" value="">
+                        <button class="btn btn-ghost btn-sm" type="button" onclick="const v=prompt('修改客户端 #{{ c.client_id }} 备注：','{{ c.remark|e }}');if(v&&v.trim()){this.previousElementSibling.value=v.trim();this.form.submit();}">改备注</button>
+                    </form>
+                    <form method="post" action="/admin/nps/clients/{{ c.client_id }}/toggle" style="display:inline;">
+                        <input type="hidden" name="enabled" value="{{ 0 if c.enabled else 1 }}">
+                        <button class="btn btn-ghost btn-sm" type="submit">{{ '停用' if c.enabled else '启用' }}</button>
+                    </form>
+                    <form method="post" action="/admin/nps/clients/{{ c.client_id }}/delete" style="display:inline;" data-confirm="{{ '警告：这是外部原生客户端，' if c.source == 'external' else '' }}确定永久删除 NPS 客户端 #{{ c.client_id }}「{{ c.remark }}」及其关联记录？">
+                        <button class="btn btn-danger btn-sm" type="submit">删除</button>
+                    </form>
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="8" class="empty">暂无 NPS 客户端数据</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="card" style="margin-bottom:16px;">
+    <div class="card-head">
+        <div>
+            <h2>TCP 隧道总览</h2>
+            <p>全部客户端下的 TCP 转发规则（共 {{ nps_tunnels | length }} 条）</p>
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>所属客户端</th>
+                    <th>备注</th>
+                    <th>公网端口</th>
+                    <th>本地目标</th>
+                    <th>来源</th>
+                    <th>状态</th>
+                    <th class="right">操作</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for t in nps_tunnels %}
+            <tr>
+                <td>#{{ t.id }}</td>
+                <td>
+                    <strong>#{{ t.client_id }} · {{ t.client_remark }}</strong>
+                    <span class="badge {{ 'badge-green' if t.client_online else '' }}" style="margin-left:4px;">{{ '在线' if t.client_online else '离线' }}</span>
+                </td>
+                <td>{{ t.remark or '--' }}</td>
+                <td><strong>{{ t.public_port or '--' }}</strong></td>
+                <td><code>{{ t.target }}</code></td>
+                <td><span class="badge">{{ 'npc.conf 托管' if t.source == 'nexhub_conf' else 'NPS 任务' }}</span></td>
+                <td><span class="badge {{ 'badge-green' if t.enabled else 'badge-red' }}">{{ '启用' if t.enabled else '停用' }}</span></td>
+                <td class="right" style="white-space:nowrap;">
+                    <form method="post" action="/admin/nps/tasks/{{ t.id }}/toggle" style="display:inline;">
+                        <input type="hidden" name="source" value="{{ t.source }}">
+                        <input type="hidden" name="enabled" value="{{ 0 if t.enabled else 1 }}">
+                        <button class="btn btn-ghost btn-sm" type="submit">{{ '停用' if t.enabled else '启用' }}</button>
+                    </form>
+                    <form method="post" action="/admin/nps/tasks/{{ t.id }}/delete" style="display:inline;" data-confirm="确定删除隧道 #{{ t.id }}（端口 {{ t.public_port }}）？">
+                        <button class="btn btn-danger btn-sm" type="submit">删除</button>
+                    </form>
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="8" class="empty">暂无 TCP 隧道</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
 <div class="two-col">
     <section class="card">
         <div class="card-head">
@@ -12,7 +183,6 @@
             <div><span>探测结果</span><strong>{{ status.message }}</strong></div>
             <div><span>管理 API</span><strong>{{ config.api_url or '未配置' }}</strong></div>
         </div>
-        <div class="inline-info mt-16">nps 的隧道通道由各客户端通过 nps 客户端配置建立；这里可查看活跃的临时共享通道并强制关闭。</div>
     </section>
 
     <section class="card">
@@ -36,7 +206,7 @@
 </div>
 
 <section class="card">
-    <div class="card-head"><div><h2>活跃穿透通道</h2><p>当前活跃的临时共享（{{ tunnels | length }} 个）</p></div></div>
+    <div class="card-head"><div><h2>活跃临时共享通道</h2><p>当前活跃的临时共享（{{ tunnels | length }} 个）</p></div></div>
     <div class="table-wrap">
         <table>
             <thead><tr><th>共享名称</th><th>所有者</th><th>大小</th><th>创建时间</th><th class="right">操作</th></tr></thead>
@@ -60,4 +230,27 @@
         </table>
     </div>
 </section>
+
+<script>
+(function(){
+    const q = document.getElementById('nps-client-search');
+    const f = document.getElementById('nps-client-filter');
+    const rows = Array.from(document.querySelectorAll('#nps-clients-table tbody tr[data-source]'));
+    function apply(){
+        const kw = (q.value || '').trim().toLowerCase();
+        const mode = f.value;
+        rows.forEach(tr => {
+            const hay = (tr.dataset.search || '').toLowerCase();
+            let ok = !kw || hay.includes(kw);
+            if (ok && mode === 'nexhub') ok = tr.dataset.source === 'nexhub';
+            if (ok && mode === 'external') ok = tr.dataset.source === 'external';
+            if (ok && mode === 'online') ok = tr.dataset.online === 'online';
+            if (ok && mode === 'offline') ok = tr.dataset.online === 'offline';
+            tr.style.display = ok ? '' : 'none';
+        });
+    }
+    if (q) q.addEventListener('input', apply);
+    if (f) f.addEventListener('change', apply);
+})();
+</script>
 {% endblock %}

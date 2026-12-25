@@ -21,9 +21,15 @@ from ..nps_api import (
     delete_tunnel,
     list_tunnels as list_nps_tunnels,
     set_tunnel_enabled,
-    update_client,
 )
-from ..nps_hosts import ensure_host, get_host, host_payload, repair_host
+from ..nps_hosts import (
+    ensure_host,
+    ensure_machine_host,
+    get_host,
+    get_host_for_access,
+    host_payload,
+    repair_host,
+)
 from ..nps_service import check_status as check_nps_status, get_config as get_nps_config
 from ..schemas import NpsTunnelCreateIn, NpsTunnelUpdateIn
 
@@ -63,23 +69,32 @@ def _nps_connection() -> tuple[str, int]:
     return server_addr, server_port
 
 
-def _remark(user: dict, name: str) -> str:
-    return f"NexHub/{user['username']}/{name}"[:160]
-
-
 def _resolve_host(
     payload: NpsTunnelCreateIn,
     user: dict,
     server_addr: str,
     server_port: int,
 ) -> dict:
-    """隧道只能挂在 NPS 主机下；兼容旧客户端时自动复用/创建默认主机。"""
+    """隧道只能挂在 NPS 主机下；有 machine_id 时按物理机全局唯一复用，绝不按账号新建。"""
     owner_id = int(user["id"])
     if payload.host_id:
-        host = get_host(int(payload.host_id), owner_id)
+        host = get_host_for_access(int(payload.host_id), owner_id, payload.machine_id)
         if not host:
             raise HTTPException(status_code=404, detail="NPS 主机不存在")
         return repair_host(host)
+    if payload.machine_id.strip():
+        host, _created = ensure_machine_host(
+            owner_id,
+            str(user["username"]),
+            machine_id=payload.machine_id,
+            hostname=payload.hostname or payload.host_name or "Windows-PC",
+            local_vkey=payload.local_vkey,
+            server_addr=server_addr,
+            server_port=int(server_port),
+        )
+        if not host.get("nps_client_id") or not host.get("vkey"):
+            raise HTTPException(status_code=502, detail="NPS 主机没有可用的客户端/vkey")
+        return host
     host_name = payload.host_name.strip() or f"Host-{user['username']}"
     host = ensure_host(
         owner_id,
@@ -189,30 +204,43 @@ def _create_tunnel_with_host(
         # 主机是共享资源，数据库失败时不能删除主机/NPS 客户端。
         raise HTTPException(status_code=500, detail=f"保存隧道失败：{exc}") from exc
 
-    # 每条隧道都必须有对应的 TCP 任务；指定了 public_port 时精确绑定该外部端口。
-    try:
-        if payload.public_port is not None:
-            _create_tcp_task_on_port(
-                tunnel_id,
-                int(user["id"]),
-                nps_client_id,
-                local_host,
-                int(payload.local_port),
-                int(payload.public_port),
-            )
-        else:
-            _create_rdp_task(
-                tunnel_id,
-                int(user["id"]),
-                nps_client_id,
-                local_host,
-                int(payload.local_port),
-                server_addr,
-            )
-    except (NpsApiError, ValueError) as exc:
-        db.execute("DELETE FROM nps_tunnels WHERE id = ?", (tunnel_id,))
-        status = 409 if payload.public_port is not None else 502
-        raise HTTPException(status_code=status, detail=f"创建 TCP 隧道任务失败：{exc}") from exc
+    # 方案 A（client_managed=True）：隧道由客户端写入 npc.conf 的 [tcp_*] 段上报，
+    # 服务端仅记录并占住 public_port，避免与 npc.conf 重复向 NPS /index/add 注册冲突。
+    public_port = int(payload.public_port) if payload.public_port is not None else None
+    if payload.client_managed:
+        if public_port is None:
+            public_port = _suggest_free_port()
+            if public_port is None:
+                db.execute("DELETE FROM nps_tunnels WHERE id = ?", (tunnel_id,))
+                raise HTTPException(status_code=409, detail="没有可用的 NPS 公网端口")
+        db.execute(
+            "UPDATE nps_tunnels SET public_port = ?, nps_task_id = NULL WHERE id = ?",
+            (public_port, tunnel_id),
+        )
+    else:
+        try:
+            if public_port is not None:
+                _create_tcp_task_on_port(
+                    tunnel_id,
+                    int(user["id"]),
+                    nps_client_id,
+                    local_host,
+                    int(payload.local_port),
+                    public_port,
+                )
+            else:
+                _create_rdp_task(
+                    tunnel_id,
+                    int(user["id"]),
+                    nps_client_id,
+                    local_host,
+                    int(payload.local_port),
+                    server_addr,
+                )
+        except (NpsApiError, ValueError) as exc:
+            db.execute("DELETE FROM nps_tunnels WHERE id = ?", (tunnel_id,))
+            status = 409 if public_port is not None else 502
+            raise HTTPException(status_code=status, detail=f"创建 TCP 隧道任务失败：{exc}") from exc
 
     row = _row(tunnel_id)
     db.log_event(
@@ -226,11 +254,24 @@ def _create_tunnel_with_host(
 
 
 @router.get("")
-def list_tunnels(user: dict = Depends(get_current_user)):
-    rows = db.query_all(
-        "SELECT * FROM nps_tunnels WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
-        (int(user["id"]),),
-    )
+def list_tunnels(
+    machine_id: str = Query(default=""),
+    user: dict = Depends(get_current_user),
+):
+    mid = (machine_id or "").strip()
+    if mid:
+        rows = db.query_all(
+            "SELECT t.* FROM nps_tunnels t "
+            "LEFT JOIN nps_hosts h ON h.id = t.host_id "
+            "WHERE t.owner_id = ? OR (h.machine_id = ? AND h.machine_id <> '') "
+            "ORDER BY t.created_at DESC, t.id DESC",
+            (int(user["id"]), mid),
+        )
+    else:
+        rows = db.query_all(
+            "SELECT * FROM nps_tunnels WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
+            (int(user["id"]),),
+        )
     return {"items": [tunnel_payload(row) for row in rows]}
 
 
@@ -290,53 +331,89 @@ def auto_tunnel(
         raise HTTPException(status_code=400, detail="设备名称不能为空")
     server_addr, server_port = _nps_connection()
 
-    existing = db.query_one(
-        "SELECT * FROM nps_tunnels WHERE owner_id = ? AND name = ? AND local_port = ? "
-        "ORDER BY id ASC LIMIT 1",
-        (int(user["id"]), name, int(payload.local_port)),
-    )
-    # 旧版本为每条隧道单独建过客户端；迁移后优先复用该隧道已有的主机，
-    # 避免一键自动配置又新建一个同名 Host-* 客户端。
+    # 优先按物理机 machine_id 全局复用唯一主机（避免 admin / demo 切换账号互抢）
     host = None
-    if existing and existing.get("host_id"):
-        host = get_host(int(existing["host_id"]), int(user["id"]))
-    if host is None:
-        host_name = payload.host_name.strip() or f"Host-{user['username']}"
-        host = ensure_host(
+    if payload.machine_id.strip():
+        host, _host_created = ensure_machine_host(
             int(user["id"]),
             str(user["username"]),
-            host_name,
-            server_addr,
-            int(server_port),
-            exact_name=True,
+            machine_id=payload.machine_id,
+            hostname=payload.hostname or payload.host_name or "Windows-PC",
+            local_vkey=payload.local_vkey,
+            server_addr=server_addr,
+            server_port=int(server_port),
         )
+        existing = db.query_one(
+            "SELECT * FROM nps_tunnels WHERE host_id = ? AND local_port = ? "
+            "ORDER BY id ASC LIMIT 1",
+            (int(host["id"]), int(payload.local_port)),
+        )
+    else:
+        existing = db.query_one(
+            "SELECT * FROM nps_tunnels WHERE owner_id = ? AND name = ? AND local_port = ? "
+            "ORDER BY id ASC LIMIT 1",
+            (int(user["id"]), name, int(payload.local_port)),
+        )
+        if existing and existing.get("host_id"):
+            host = get_host(int(existing["host_id"]), int(user["id"]))
+        if host is None:
+            host_name = payload.host_name.strip() or f"Host-{user['username']}"
+            host = ensure_host(
+                int(user["id"]),
+                str(user["username"]),
+                host_name,
+                server_addr,
+                int(server_port),
+                exact_name=True,
+            )
 
     if existing and int(existing.get("host_id") or 0) == int(host["id"]):
         row = _repair_auto_tunnel(
             existing,
             user,
-            payload.rdp_task,
+            payload.rdp_task and not payload.client_managed,
             server_addr,
             server_port,
             host,
         )
+        if payload.client_managed and row and not row.get("public_port"):
+            free_port = _suggest_free_port()
+            if free_port is not None:
+                db.execute(
+                    "UPDATE nps_tunnels SET public_port = ?, nps_task_id = NULL WHERE id = ?",
+                    (int(free_port), int(row["id"])),
+                )
+                row = _row(int(row["id"]))
         created = False
     elif existing:
-        # 旧客户端创建的隧道属于旧主机；不要删除旧主机，直接把该隧道迁移到
-        # 当前设备主机，并重新建立 TCP 任务。
+        # 旧客户端创建的隧道属于旧主机；直接迁移到当前物理机唯一主机。
+        old_task = int(existing.get("nps_task_id") or 0)
+        if payload.client_managed and old_task:
+            try:
+                delete_tunnel(old_task)
+            except NpsApiError:
+                pass
         db.execute(
             "UPDATE nps_tunnels SET host_id = ?, nps_client_id = ?, vkey = ?, "
-            "nps_task_id = NULL, public_port = NULL WHERE id = ?",
+            "nps_task_id = NULL WHERE id = ?",
             (int(host["id"]), host["nps_client_id"], host["vkey"], int(existing["id"])),
         )
         row = _repair_auto_tunnel(
             _row(int(existing["id"])),
             user,
-            payload.rdp_task,
+            payload.rdp_task and not payload.client_managed,
             server_addr,
             server_port,
             host,
         )
+        if payload.client_managed and row and not row.get("public_port"):
+            free_port = _suggest_free_port()
+            if free_port is not None:
+                db.execute(
+                    "UPDATE nps_tunnels SET public_port = ? WHERE id = ?",
+                    (int(free_port), int(row["id"])),
+                )
+                row = _row(int(row["id"]))
         created = False
     else:
         tunnel = _create_tunnel_with_host(payload, request, user, host=host)
@@ -498,8 +575,10 @@ def edit_tunnel(
                 detail=f"外部端口 {new_public} 不可用：{reason}",
             )
 
+    old_task_id = int(tunnel.get("nps_task_id") or 0)
     if (
-        new_public
+        old_task_id
+        and new_public
         and tunnel.get("nps_client_id")
         and (
             new_public != old_public
@@ -507,12 +586,10 @@ def edit_tunnel(
             or str(tunnel.get("local_host") or "") != local_host
         )
     ):
-        old_task_id = int(tunnel.get("nps_task_id") or 0)
-        if old_task_id:
-            try:
-                delete_tunnel(old_task_id)
-            except NpsApiError:
-                pass
+        try:
+            delete_tunnel(old_task_id)
+        except NpsApiError:
+            pass
         try:
             _create_tcp_task_on_port(
                 tunnel_id,
@@ -525,24 +602,11 @@ def edit_tunnel(
         except NpsApiError as exc:
             raise HTTPException(status_code=502, detail=f"重建 NPS TCP 任务失败：{exc}") from exc
 
-    if tunnel.get("nps_client_id"):
-        try:
-            update_client(int(tunnel["nps_client_id"]), _remark(user, name))
-        except NpsApiError as exc:
-            # NPS 备注同步失败不阻止本地编辑，下次保存可重试。
-            db.log_event(
-                "warning",
-                "nps",
-                f"同步 NPS 客户端备注失败：{exc}",
-                user_id=int(user["id"]),
-                ip=client_ip(request),
-            )
-
     now = db.utcnow()
     db.execute(
-        "UPDATE nps_tunnels SET name = ?, local_host = ?, local_port = ?, updated_at = ? "
-        "WHERE id = ?",
-        (name, local_host, int(payload.local_port), now, tunnel_id),
+        "UPDATE nps_tunnels SET name = ?, local_host = ?, local_port = ?, "
+        "public_port = ?, updated_at = ? WHERE id = ?",
+        (name, local_host, int(payload.local_port), new_public or None, now, tunnel_id),
     )
     row = _row(tunnel_id)
     db.log_event(

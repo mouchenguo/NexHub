@@ -35,6 +35,9 @@ log = logging.getLogger(__name__)
 NPC_EXE_NAME = "npc.exe"
 NPC_SERVICE_NAME = "npc"
 NPC_CONF_REL = Path("conf") / "npc.conf"
+NEXHUB_CONF_REL = Path("conf") / "nexhub.conf"
+TUNNELS_BEGIN = "# >>> NEXHUB_TUNNELS_BEGIN >>>"
+TUNNELS_END = "# <<< NEXHUB_TUNNELS_END <<<"
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
 SEE_MASK_NOCLOSEPROCESS = 0x00000040
@@ -61,6 +64,190 @@ def npc_exe_path() -> Path:
 
 def npc_conf_path() -> Path:
     return install_dir() / NPC_CONF_REL
+
+
+def nexhub_conf_path() -> Path:
+    return install_dir() / NEXHUB_CONF_REL
+
+
+def get_machine_id() -> str:
+    """获取稳定的物理机唯一指纹：Windows 优先读取 MachineGuid，同一电脑切换账号不变。"""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+                0,
+                winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "MachineGuid")
+                guid = str(val or "").strip().lower()
+                if guid:
+                    return f"win-{guid}"
+        except OSError:
+            pass
+    from ..paths import app_data_dir
+
+    fallback_file = app_data_dir() / "machine_id.txt"
+    try:
+        if fallback_file.is_file():
+            stored = fallback_file.read_text(encoding="utf-8").strip()
+            if stored:
+                return stored
+    except OSError:
+        pass
+    import uuid
+
+    generated = f"dev-{uuid.uuid4().hex}"
+    try:
+        fallback_file.parent.mkdir(parents=True, exist_ok=True)
+        fallback_file.write_text(generated, encoding="utf-8")
+    except OSError:
+        pass
+    return generated
+
+
+def format_tunnel_block(tunnels: list[dict] | None) -> str:
+    """生成受托管的 [tcp_*] 段落文本（仅写入启用的隧道）。"""
+    sections: list[str] = []
+    for item in tunnels or []:
+        if not isinstance(item, dict) or not item.get("enabled", True):
+            continue
+        pub_port = int(item.get("public_port") or 0)
+        local_port = int(item.get("local_port") or 0)
+        if not (1 <= pub_port <= 65535 and 1 <= local_port <= 65535):
+            continue
+        local_host = str(item.get("local_host") or "127.0.0.1").strip() or "127.0.0.1"
+        tid = int(item.get("id") or pub_port)
+        sections.append(
+            f"[tcp_{tid}]\n"
+            f"mode=tcp\n"
+            f"server_port={pub_port}\n"
+            f"target_addr={local_host}:{local_port}"
+        )
+    if not sections:
+        return ""
+    return TUNNELS_BEGIN + "\n" + "\n\n".join(sections) + "\n" + TUNNELS_END
+
+
+def upsert_tunnel_block(text: str, tunnels: list[dict] | None) -> str:
+    """无损保留原文件上方全部内容，仅更新或追加底部的托管 [tcp_*] 区块。"""
+    pattern = re.compile(
+        re.escape(TUNNELS_BEGIN) + r".*?" + re.escape(TUNNELS_END),
+        re.DOTALL,
+    )
+    cleaned = pattern.sub("", text or "").rstrip()
+    block = format_tunnel_block(tunnels)
+    if block:
+        return (cleaned + "\n\n" + block + "\n") if cleaned else (block + "\n")
+    return cleaned + "\n" if cleaned else ""
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            delete=False,
+            dir=str(target.parent),
+            prefix=".npc-",
+            suffix=".tmp",
+        ) as handle:
+            handle.write(content)
+            temp_name = handle.name
+        os.replace(temp_name, target)
+    except OSError as exc:
+        if temp_name:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+        raise PermissionError(f"写入 NPC 配置失败，可能需要管理员权限：{exc}") from exc
+
+
+def write_nexhub_npc_config(
+    server_addr: str,
+    vkey: str,
+    tunnels: list[dict] | None = None,
+    *,
+    known_vkey: str = "",
+) -> dict[str, Any]:
+    """写入 NexHub NPC 配置（方案 A）：
+
+    - 若本机 npc.conf 已有其他原生客户端的 vkey，则**不改动 npc.conf**，改为生成
+      conf\\nexhub.conf 并通过 `-config="npc.conf,nexhub.conf"` 双配置并行运行；
+    - 否则保持 npc.conf 原 [common] 内容不变，仅在文件底部追加/更新 [tcp_*] 区块。
+    """
+    server_addr = validate_server_addr(server_addr)
+    vkey = _clean_value(vkey)
+    if not vkey:
+        raise ValueError("请填写 vkey")
+
+    native_path = npc_conf_path()
+    dual_path = nexhub_conf_path()
+    native_text = ""
+    native_vkey = ""
+    if native_path.is_file():
+        native_text = native_path.read_text(encoding="utf-8", errors="replace")
+        native_vkey = read_npc_config(native_path).get("vkey", "").strip()
+
+    has_native_foreign_vkey = bool(
+        native_vkey
+        and native_vkey != vkey
+        and (not known_vkey or native_vkey != known_vkey.strip())
+        and TUNNELS_BEGIN not in native_text
+    )
+
+    if has_native_foreign_vkey:
+        base_conf = (
+            "[common]\n"
+            f"server_addr={server_addr}\n"
+            "conn_type=tcp\n"
+            f"vkey={vkey}\n"
+            "dns_server=223.5.5.5\n"
+            "auto_reconnection=true\n"
+        )
+        final_text = upsert_tunnel_block(base_conf, tunnels)
+        _atomic_write_text(dual_path, final_text)
+        _configure_service_binpath(config_paths=[native_path, dual_path])
+        return {
+            "mode": "dual",
+            "path": str(dual_path),
+            "native_path": str(native_path),
+            "server_addr": server_addr,
+            "vkey": vkey,
+        }
+
+    base_text = native_text if native_text.strip() else DEFAULT_CONF
+    lines = base_text.splitlines()
+    lines = _replace_conf_value(lines, "server_addr", server_addr)
+    lines = _replace_conf_value(lines, "vkey", vkey)
+    merged = upsert_tunnel_block("\n".join(lines), tunnels)
+    _atomic_write_text(native_path, merged)
+    _configure_service_binpath(config_paths=None)
+    return {
+        "mode": "single",
+        "path": str(native_path),
+        "server_addr": server_addr,
+        "vkey": vkey,
+    }
+
+
+def _configure_service_binpath(config_paths: list[Path] | None = None) -> None:
+    """更新 Windows Npc 服务启动参数（单配置或双配置 -config=）。"""
+    exe = npc_exe_path()
+    if not exe.is_file() or _service_state() is None:
+        return
+    if config_paths:
+        joined = ",".join(str(p) for p in config_paths)
+        bin_path = f'"{exe}" -config="{joined}"'
+    else:
+        bin_path = str(exe)
+    _run_cmd(["sc.exe", "config", NPC_SERVICE_NAME, "binPath=", bin_path], check=False)
 
 
 def bundle_dir() -> Path:
@@ -337,15 +524,19 @@ def get_npc_status() -> dict[str, Any]:
     target = install_dir()
     exe = target / NPC_EXE_NAME
     conf = target / NPC_CONF_REL
+    nx_conf = target / NEXHUB_CONF_REL
     state = _service_state()
     running = state == "running" or _process_running()
     return {
         "install_dir": str(target),
         "install_dir_exists": target.is_dir(),
         "exe_path": str(exe),
-        "config_path": str(conf),
+        "config_path": str(nx_conf if nx_conf.is_file() else conf),
+        "native_config_path": str(conf),
+        "nexhub_config_path": str(nx_conf),
+        "config_mode": "dual" if nx_conf.is_file() else "single",
         "installed": exe.is_file(),
-        "config_exists": conf.is_file(),
+        "config_exists": conf.is_file() or nx_conf.is_file(),
         "service_installed": state is not None,
         "service_state": state,
         "running": running,
@@ -653,6 +844,38 @@ class NpcManager:
             data = write_npc_config(server_addr, vkey)
         finally:
             # 即使写入失败，也尽量恢复旧配置对应的 NPC 运行。
+            start_npc_service()
+        return data
+
+    def sync_nexhub_config(
+        self,
+        server_addr: str,
+        vkey: str,
+        tunnels: list[dict] | None = None,
+        *,
+        known_vkey: str = "",
+    ) -> dict[str, Any]:
+        """方案 A：无损写入 NexHub 主机密钥 + 底部 [tcp_*] 隧道段并重启 NPC。"""
+        validate_server_addr(server_addr)
+        if not _clean_value(vkey):
+            raise ValueError("请填写 vkey")
+        payload = {
+            "server_addr": server_addr,
+            "vkey": vkey,
+            "tunnels": list(tunnels or []),
+            "known_vkey": known_vkey,
+        }
+        if _target_requires_admin() and not is_admin():
+            return self._elevated("sync_nexhub_config", payload)
+        stop_npc_service()
+        try:
+            data = write_nexhub_npc_config(
+                server_addr,
+                vkey,
+                tunnels=tunnels,
+                known_vkey=known_vkey,
+            )
+        finally:
             start_npc_service()
         return data
 
